@@ -1,0 +1,16 @@
+{
+  "id": "bioby.insights",
+  "name": "观测统计",
+  "protocol": "1",
+  "start": {
+    "command": "node",
+    "args": ["src/main.mjs"]
+  },
+  "subscribe": ["message", "conversation", "work_item", "work_run", "delivery"],
+  "pages": [
+    { "id": "main", "nav_label": "统计", "path": "/" }
+  ],
+  "summaries": [
+    { "slot": "recipe", "path": "/summary/recipe" }
+  ]
+}
