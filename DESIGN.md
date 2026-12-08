@@ -80,8 +80,8 @@ regenic 桌面端                      页面与摘要接口
 本机启用：
 
 ```bash
-export REGENIC_EXTENSION_DIR="$HOME/Documents/git/bioby-plugins"
-# 只有带 regenic-extension.json 的子目录会被当作扩展，其他插件目录被跳过
+export REGENIC_EXTENSION_DIR="$HOME/workspace"
+# 只有带 regenic-extension.json 的直接子目录会被当作扩展，同级的其他仓库被跳过
 ```
 
 桌面端按协议启动、停止和重启本包。本包遵守协议里的约束：
