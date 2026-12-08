@@ -5,7 +5,7 @@ import { join } from "node:path";
 import { test } from "node:test";
 import { openBoards } from "../src/boards.mjs";
 import { builtinBoards } from "../src/boards.mjs";
-import { attributeFields, attributeValues, BoardError, queryBoard, queryDetail, queryList, recipeSummary, validateBoard } from "../src/query.mjs";
+import { attributeFields, attributeValues, BoardError, queryBoard, queryDetail, queryList, recipeOptions, recipeSummary, validateBoard } from "../src/query.mjs";
 import { openStore } from "../src/store.mjs";
 
 const now = new Date("2026-12-03T12:00:00.000Z");
@@ -550,6 +550,34 @@ test("source names stay after the catalog no longer returns them", () => {
       label: "CRM 项目",
       conversation_fields: [{ key: "project_status", label: "项目状态" }],
     }]);
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test("recipe filter options carry names, and a file from before recipe names reads the snapshot again", () => {
+  const { store, root } = tempStore();
+  try {
+    const recipe = (id, seq, record, op = "upsert") => ({ seq, kind: "recipe", op, record_id: id, at: "2026-12-01T00:00:00.000Z", record });
+    store.apply(recipe("recipe-1", "1", { name: "定时跟进", enabled: true, updated_at: "2026-12-01T00:00:00.000Z" }));
+    store.apply(recipe("recipe-2", "2", { name: "回款提醒", enabled: false, updated_at: "2026-12-01T00:00:00.000Z" }));
+    store.apply(recipe("recipe-3", "3", { name: "已经删掉", enabled: true }));
+    store.apply(recipe("recipe-3", "4", null, "delete"));
+    store.apply(run("r1", "completed", "2026-12-01T00:00:00.000Z", "5", "recipe-1"));
+    store.apply(run("r2", "completed", "2026-12-01T01:00:00.000Z", "6", "recipe-3"));
+    assert.deepEqual(recipeOptions(store.database), [
+      { recipe_id: "recipe-2", name: "回款提醒", enabled: false, deleted: false, runs: 0 },
+      { recipe_id: "recipe-1", name: "定时跟进", enabled: true, deleted: false, runs: 1 },
+      { recipe_id: "recipe-3", name: "recipe-3", enabled: false, deleted: true, runs: 1 },
+    ]);
+
+    store.setMeta("epoch", "e1");
+    store.database.exec("DROP TABLE recipes");
+    store.database.close();
+    const reopened = openStore(join(root, "insights.sqlite"));
+    assert.equal(reopened.meta("epoch"), null);
+    assert.deepEqual(recipeOptions(reopened.database).map((item) => item.recipe_id), ["recipe-1", "recipe-3"]);
+    reopened.database.close();
   } finally {
     rmSync(root, { recursive: true, force: true });
   }

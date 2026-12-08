@@ -86,6 +86,12 @@ const SCHEMA = `
     label TEXT NOT NULL,
     fields_json TEXT NOT NULL
   );
+  CREATE TABLE recipes (
+    id TEXT PRIMARY KEY,
+    name TEXT,
+    enabled INTEGER NOT NULL DEFAULT 1,
+    updated_at TEXT
+  );
 `;
 
 export function openStore(path) {
@@ -101,6 +107,7 @@ export function openStore(path) {
   }
   ensureRunTokenColumns(database);
   ensureSourceNames(database);
+  ensureRecipes(database);
   ensureApplied(database);
   database.exec(INDEXES);
   let revision = 0;
@@ -206,6 +213,24 @@ function ensureSourceNames(database) {
   `);
 }
 
+/**
+ * Recipe names arrived after the first files were built. A file without the table
+ * never received recipe changes, so it reads the snapshot again.
+ */
+function ensureRecipes(database) {
+  const present = database.prepare(`SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'recipes'`).get();
+  if (present) return;
+  database.exec(`
+    CREATE TABLE recipes (
+      id TEXT PRIMARY KEY,
+      name TEXT,
+      enabled INTEGER NOT NULL DEFAULT 1,
+      updated_at TEXT
+    )
+  `);
+  database.prepare(`DELETE FROM meta WHERE key = 'epoch'`).run();
+}
+
 function parseFields(raw) {
   try {
     const parsed = JSON.parse(raw);
@@ -233,6 +258,7 @@ function reset(database) {
     DROP TABLE IF EXISTS work_run_states;
     DROP TABLE IF EXISTS deliveries;
     DROP TABLE IF EXISTS source_names;
+    DROP TABLE IF EXISTS recipes;
     DROP TABLE IF EXISTS meta;
   `);
   database.exec(SCHEMA);
@@ -260,6 +286,23 @@ function applyChange(database, change, options) {
   else if (change.kind === "delivery") applyRow(database, "deliveries", change, record, [
     "work_item_id", "recipe_id", "kind", "status", "attempts", "created_at", "updated_at",
   ]);
+  else if (change.kind === "recipe") applyRecipe(database, change, record);
+}
+
+function applyRecipe(database, change, record) {
+  if (change.op === "delete") {
+    database.prepare(`DELETE FROM recipes WHERE id = ?`).run(change.record_id);
+    return;
+  }
+  database.prepare(`
+    INSERT INTO recipes (id, name, enabled, updated_at) VALUES (?, ?, ?, ?)
+    ON CONFLICT(id) DO UPDATE SET name = excluded.name, enabled = excluded.enabled, updated_at = excluded.updated_at
+  `).run(
+    change.record_id,
+    typeof record.name === "string" && record.name.trim() ? record.name.trim() : null,
+    record.enabled === false ? 0 : 1,
+    typeof record.updated_at === "string" ? record.updated_at : null,
+  );
 }
 
 function applyMessage(database, change, record) {

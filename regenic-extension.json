@@ -6,7 +6,7 @@
     "command": "node",
     "args": ["src/main.mjs"]
   },
-  "subscribe": ["message", "conversation", "work_item", "work_run", "delivery"],
+  "subscribe": ["message", "conversation", "work_item", "work_run", "delivery", "recipe"],
   "pages": [
     { "id": "main", "nav_label": "统计", "path": "/" }
   ],

@@ -3,7 +3,7 @@ import { timingSafeEqual } from "node:crypto";
 import { join } from "node:path";
 import { catalog } from "./catalog.mjs";
 import { openBoards } from "./boards.mjs";
-import { attributeFields, attributeValues, BoardError, queryBoard, queryDetail, queryList, recipeSummary } from "./query.mjs";
+import { attributeFields, attributeValues, BoardError, queryBoard, queryDetail, queryList, recipeOptions, recipeSummary } from "./query.mjs";
 import { openStore } from "./store.mjs";
 import { pageHtml } from "./page.mjs";
 
@@ -134,7 +134,7 @@ const server = createServer(async (request, response) => {
       const live = new Map((await sourceNames()).map((item) => [item.source, item]));
       const saved = new Map(store.sourceCatalog().map((item) => [item.source, item]));
       send(response, 200, store.database
-        .prepare(`SELECT DISTINCT source FROM conversations WHERE source IS NOT NULL AND source != '' ORDER BY source`)
+        .prepare(`SELECT source, COUNT(*) AS conversations FROM conversations WHERE source IS NOT NULL AND source != '' GROUP BY source ORDER BY source`)
         .all()
         .map((row) => {
           const current = live.get(row.source) ?? saved.get(row.source);
@@ -142,8 +142,13 @@ const server = createServer(async (request, response) => {
             source: row.source,
             label: current?.label || row.source,
             fields: current?.conversation_fields ?? [],
+            conversations: row.conversations,
           };
         }));
+      return;
+    }
+    if (request.method === "GET" && url.pathname === "/api/recipes") {
+      send(response, 200, recipeOptions(store.database));
       return;
     }
     if (request.method === "GET" && url.pathname === "/summary/recipe") {

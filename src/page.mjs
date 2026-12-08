@@ -70,11 +70,19 @@ export function pageHtml() {
   .seg { display: inline-flex; padding: 2px; border-radius: 8px; background: var(--hover); }
   .seg button { padding: 4px 11px; border-radius: 6px; color: var(--ink-2); white-space: nowrap; font-weight: 500; }
   .seg button.on { background: var(--card); color: var(--ink); box-shadow: 0 1px 2px rgba(17,24,39,.08), 0 0 0 .5px rgba(17,24,39,.06); }
-  .chip { display: inline-flex; align-items: center; gap: 6px; height: 30px; padding: 0 10px; border: 1px solid var(--line-2); border-radius: 8px; background: var(--card); }
-  .chip:focus-within { border-color: var(--accent); }
-  .chip span { color: var(--muted); white-space: nowrap; }
-  .chip input { width: 84px; border: 0; outline: 0; background: transparent; padding: 0; }
-  .chip input::placeholder { color: var(--ink-2); }
+  .gfilter { display: inline-flex; align-items: center; gap: 6px; height: 30px; max-width: 280px; padding: 0 8px 0 10px; border: 1px solid var(--line-2); border-radius: 8px; background: var(--card); color: var(--ink); white-space: nowrap; transition: background .12s, border-color .12s; }
+  .gfilter:hover { background: var(--hover); }
+  .gfilter .k { color: var(--muted); }
+  .gfilter .v { min-width: 0; overflow: hidden; text-overflow: ellipsis; font-weight: 500; }
+  .gfilter > svg { width: 12px; height: 12px; color: var(--muted); }
+  .gfilter.open { border-color: var(--accent); }
+  .gfilter.on { border-color: transparent; background: var(--accent-soft); color: var(--accent); padding-right: 4px; }
+  .gfilter.on .k { color: inherit; opacity: .75; }
+  .gfilter.missing { background: rgba(240, 100, 90, .1); color: var(--bad); }
+  .gfilter .x { display: grid; place-items: center; width: 20px; height: 20px; border-radius: 6px; }
+  .gfilter .x:hover { background: rgba(51, 112, 255, .16); }
+  .gfilter.missing .x:hover { background: rgba(240, 100, 90, .16); }
+  .gfilter .x svg { width: 11px; height: 11px; }
   .grow { flex: 1; }
   .sync { display: inline-flex; align-items: center; gap: 6px; color: var(--muted); font-size: 12px; white-space: nowrap; margin-right: 4px; }
   .sync i { width: 6px; height: 6px; border-radius: 99px; background: var(--good); }
@@ -306,6 +314,12 @@ export function pageHtml() {
   .apop .quick button { height: 26px; border-radius: 6px; background: var(--bg); color: var(--ink-2); font-size: 12px; text-align: center; }
   .apop .quick button:hover { background: var(--hover); color: var(--ink); }
   .apop .quick button.on { background: var(--accent-soft); color: var(--accent); font-weight: 600; }
+  .gpop { position: fixed; width: 280px; }
+  .gpop .gopt { width: 100%; text-align: left; }
+  .gpop .gopt.on { color: var(--accent); font-weight: 600; }
+  .gpop .gopt svg { width: 14px; height: 14px; margin-left: 6px; color: var(--accent); }
+  .gpop .gopt em + svg, .gpop .gopt span + svg { margin-left: auto; }
+  .gpop .gopt em + svg { margin-left: 6px; }
   .hpop { width: 188px; padding: 4px; }
   .hpop .mi { display: flex; align-items: center; gap: 9px; width: 100%; height: 30px; padding: 0 8px; border-radius: 7px; color: var(--ink); }
   .hpop .mi:hover { background: var(--hover); }
@@ -361,8 +375,8 @@ export function pageHtml() {
       <button type="button" data-preset="last_7_days">近 7 天</button>
       <button type="button" data-preset="last_30_days">近 30 天</button>
     </div>
-    <label class="chip"><span>渠道</span><input id="channel" placeholder="全部"></label>
-    <label class="chip"><span>链路</span><input id="recipe" placeholder="全部"></label>
+    <button type="button" class="gfilter" data-gfilter="channel"></button>
+    <button type="button" class="gfilter" data-gfilter="recipe_id"></button>
     <div class="grow"></div>
     <span class="sync" id="sync"></span>
     <button class="btn primary" id="add" type="button"></button>
@@ -437,6 +451,7 @@ const ICON = {
   up: '<svg viewBox="0 0 24 24"><path d="M7 14l5-5 5 5"/></svg>',
   sort: '<svg viewBox="0 0 24 24"><path d="M8 9.5l4-4 4 4M8 14.5l4 4 4-4"/></svg>',
   filter: '<svg viewBox="0 0 24 24"><path d="M4 5h16l-6 7.5V19l-4-2v-4.5z"/></svg>',
+  check: '<svg viewBox="0 0 24 24"><path d="M5 12.5l4.5 4.5L19 7.5"/></svg>',
   pin: '<svg viewBox="0 0 24 24"><path d="M9 4h6M10 4v6l-3 4h10l-3-4V4M12 14v6"/></svg>',
   hide: '<svg viewBox="0 0 24 24"><path d="M3 12s3.5-6 9-6c1.6 0 3 .5 4.2 1.2M21 12s-3.5 6-9 6c-1.6 0-3-.5-4.2-1.2M4 20L20 4"/></svg>',
   width: '<svg viewBox="0 0 24 24"><path d="M4 12h16M7.5 8.5L4 12l3.5 3.5M16.5 8.5L20 12l-3.5 3.5"/></svg>',
@@ -449,6 +464,8 @@ const ITEM_STATUS = { open: ["待处理", ""], running: ["进行中", "run"], wa
 const RUN_STATUS = { running: ["运行中", "run"], waiting_human: ["等人工", "wait"], completed: ["成功", "ok"], failed: ["失败", "bad"], cancelled: ["已取消", ""] };
 let SOURCE_NAMES = {};
 let FIELD_NAMES = {};
+let SOURCE_COUNTS = {};
+let RECIPES = [];
 const ITEM_FILTERS = [["none", "未编排"], ["open", "待处理"], ["running", "进行中"], ["waiting_human", "等人工"], ["done", "已完成"], ["failed", "失败"], ["skipped", "已跳过"]];
 const RUN_FILTERS = [["none", "没有运行"], ["running", "运行中"], ["waiting_human", "等人工"], ["completed", "成功"], ["failed", "失败"], ["cancelled", "已取消"]];
 const listOffsets = {};
@@ -585,24 +602,33 @@ function orderFields(source, fields) {
   });
 }
 async function loadNames() {
-  const result = await api("/api/sources");
-  const list = Array.isArray(result) ? result : [];
+  const results = await Promise.all([api("/api/sources"), api("/api/recipes")]);
+  const list = Array.isArray(results[0]) ? results[0] : [];
   const sourceNames = {};
   const fieldNames = {};
+  const counts = {};
   list.forEach(function (item) {
     if (!item || !item.source) return;
     if (item.label) sourceNames[item.source] = item.label;
     fieldNames[item.source] = Array.isArray(item.fields) ? item.fields : [];
+    counts[item.source] = item.conversations || 0;
   });
   SOURCE_NAMES = sourceNames;
   FIELD_NAMES = fieldNames;
+  SOURCE_COUNTS = counts;
+  RECIPES = Array.isArray(results[1]) ? results[1] : [];
   return list.map(function (item) { return item.source; }).filter(Boolean);
 }
+function recipeLabel(id) {
+  const found = RECIPES.filter(function (recipe) { return recipe.recipe_id === id; })[0];
+  return found ? found.name : id;
+}
 function namedSplit(component, data) {
-  if (!data || (component.split !== "source" && component.split !== "channel")) return data;
+  const split = component.split;
+  if (!data || (split !== "source" && split !== "channel" && split !== "recipe_id")) return data;
   const rename = function (item) {
     if (!item || !item.key || item.key === "other" || item.key === "(空)") return item;
-    return Object.assign({}, item, { label: sourceLabel(item.key) });
+    return Object.assign({}, item, { label: split === "recipe_id" ? recipeLabel(item.key) : sourceLabel(item.key) });
   };
   const named = Object.assign({}, data);
   if (Array.isArray(data.buckets)) named.buckets = data.buckets.map(rename);
@@ -771,10 +797,96 @@ function paintChrome() {
       query();
     };
   });
-  $("#channel").value = current.filter.channel || "";
-  $("#recipe").value = current.filter.recipe_id || "";
+  paintGlobalFilters();
   paintSync();
 }
+
+const GLOBAL_FILTERS = {
+  channel: { label: "渠道", all: "全部渠道", hint: "看板上的组件都只看这个渠道", none: "还没有会话" },
+  recipe_id: { label: "链路", all: "全部链路", hint: "运行图表和分页列表只看这条链路", none: "还没有链路" }
+};
+function globalOptions(field) {
+  if (field === "channel") {
+    return Object.keys(SOURCE_COUNTS).sort().map(function (id) {
+      const count = SOURCE_COUNTS[id];
+      return { value: id, label: sourceLabel(id), note: count ? count.toLocaleString("zh-CN") + " 个会话" : "" };
+    });
+  }
+  return RECIPES.map(function (recipe) {
+    const runs = recipe.runs ? recipe.runs.toLocaleString("zh-CN") + " 次运行" : "";
+    const state = recipe.deleted ? "已删除" : !recipe.enabled ? "已停用" : "";
+    return { value: recipe.recipe_id, label: recipe.name, note: [state, runs].filter(Boolean).join(" · ") };
+  });
+}
+function paintGlobalFilters() {
+  document.querySelectorAll("[data-gfilter]").forEach(function (node) {
+    const field = node.dataset.gfilter;
+    const meta = GLOBAL_FILTERS[field];
+    const value = (current && current.filter[field]) || "";
+    const found = globalOptions(field).filter(function (option) { return option.value === value; })[0];
+    const text = !value ? "全部" : found ? found.label : value;
+    node.classList.toggle("on", Boolean(value) && Boolean(found));
+    node.classList.toggle("missing", Boolean(value) && !found);
+    node.title = !value ? meta.hint : found ? meta.label + "：" + found.label : "这个" + meta.label + "已经没有数据，清除后看全部";
+    node.innerHTML = '<span class="k">' + meta.label + '</span><span class="v">' + esc(text) + "</span>" +
+      (value ? '<span class="x" data-gclear title="清除">' + ICON.close + "</span>" : ICON.down);
+  });
+}
+function setGlobalFilter(field, value) {
+  if ((current.filter[field] || "") === value) return;
+  current.filter[field] = value;
+  resetListPages();
+  persist();
+  paintGlobalFilters();
+  query();
+}
+async function openGlobalPopover(button, field) {
+  const meta = GLOBAL_FILTERS[field];
+  const pop = document.createElement("div");
+  pop.className = "apop gpop";
+  pop.dataset.field = field;
+  pop.onpointerdown = function (press) { press.stopPropagation(); };
+  pop.onclick = function (press) { press.stopPropagation(); };
+  document.body.appendChild(pop);
+  button.classList.add("open");
+  sources = await loadNames();
+  if (!pop.isConnected) return;
+  const value = current.filter[field] || "";
+  const options = globalOptions(field);
+  const rows = [{ value: "", label: meta.all, note: "" }].concat(options);
+  pop.innerHTML = '<div class="ptitle">' + meta.label + "<small>" + esc(meta.hint) + "</small></div>" +
+    '<div class="pbody">' + (options.length > 8 ? '<input class="pfield" type="search" data-find placeholder="查找' + meta.label + '">' : "") +
+    '<div class="opts">' + rows.map(function (row) {
+      const on = row.value === value;
+      return '<button type="button" class="opt gopt' + (on ? " on" : "") + '" data-v="' + esc(row.value) + '" data-label="' + esc(String(row.label).toLowerCase()) + '">' +
+        "<span>" + esc(row.label) + "</span>" + (row.note ? "<em>" + esc(row.note) + "</em>" : "") + (on ? ICON.check : "") + "</button>";
+    }).join("") + (options.length ? "" : '<span class="empty">' + meta.none + "</span>") + "</div></div>";
+  const rect = button.getBoundingClientRect();
+  pop.style.left = Math.max(8, Math.min(rect.left, window.innerWidth - pop.offsetWidth - 8)) + "px";
+  pop.style.top = (rect.bottom + 6) + "px";
+  bindFinder(pop);
+  pop.querySelectorAll(".gopt").forEach(function (row) {
+    row.onclick = function () {
+      closeFilterPopovers();
+      setGlobalFilter(field, row.dataset.v);
+    };
+  });
+}
+document.querySelectorAll("[data-gfilter]").forEach(function (button) {
+  button.onclick = function (event) {
+    event.stopPropagation();
+    const field = button.dataset.gfilter;
+    if (event.target.closest("[data-gclear]")) {
+      closeFilterPopovers();
+      setGlobalFilter(field, "");
+      return;
+    }
+    const open = document.querySelector(".gpop");
+    const same = open && open.dataset.field === field;
+    closeFilterPopovers();
+    if (!same) openGlobalPopover(button, field);
+  };
+});
 
 function startRename(id) {
   renamingId = id;
@@ -1341,7 +1453,7 @@ function paintViewState(card, component) {
 }
 function closeFilterPopovers() {
   document.querySelectorAll(".apop").forEach(function (node) { node.remove(); });
-  document.querySelectorAll(".afilter.open, .hcell.open").forEach(function (node) { node.classList.remove("open"); });
+  document.querySelectorAll(".afilter.open, .hcell.open, .gfilter.open").forEach(function (node) { node.classList.remove("open"); });
 }
 function utcStamp(localValue) {
   if (!localValue) return "";
@@ -2488,33 +2600,13 @@ document.addEventListener("keydown", function (event) {
 });
 
 $("#add").onclick = function () { openDrawer(null); };
-let filterTimer = null;
-function bindFilter(selector, field) {
-  const node = $(selector);
-  const apply = function () {
-    clearTimeout(filterTimer);
-    const value = node.value.trim();
-    if ((current.filter[field] || "") === value) return;
-    current.filter[field] = value;
-    resetListPages();
-    persist();
-    query();
-  };
-  node.oninput = function () {
-    clearTimeout(filterTimer);
-    filterTimer = setTimeout(apply, 400);
-  };
-  node.onchange = apply;
-}
 document.addEventListener("pointerdown", function (event) {
-  if (event.target.closest(".apop, .afilter, .hmenu")) return;
+  if (event.target.closest(".apop, .afilter, .hmenu, .gfilter")) return;
   closeFilterPopovers();
 });
 document.addEventListener("keydown", function (event) {
   if (event.key === "Escape" && document.querySelector(".apop")) closeFilterPopovers();
 });
-bindFilter("#channel", "channel");
-bindFilter("#recipe", "recipe_id");
 $("#new-board").onclick = async function () {
   const id = "board_" + Date.now().toString(16);
   const created = await api("/api/boards/" + encodeURIComponent(id), "PUT", {

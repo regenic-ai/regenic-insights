@@ -203,6 +203,27 @@ function listPage(database, component, filter, now, offset, filters = {}) {
   };
 }
 
+/** Every recipe the board can filter by: named ones, plus ids still on runs after the recipe is gone. */
+export function recipeOptions(database) {
+  return database.prepare(`
+    SELECT ids.recipe_id AS recipe_id, r.name AS name, r.enabled AS enabled, r.id IS NULL AS deleted,
+           (SELECT COUNT(*) FROM work_runs w WHERE w.recipe_id = ids.recipe_id) AS runs
+    FROM (
+      SELECT id AS recipe_id FROM recipes
+      UNION SELECT recipe_id FROM work_runs WHERE recipe_id IS NOT NULL AND recipe_id <> ''
+      UNION SELECT recipe_id FROM work_items WHERE recipe_id IS NOT NULL AND recipe_id <> ''
+    ) ids
+    LEFT JOIN recipes r ON r.id = ids.recipe_id
+    ORDER BY r.id IS NULL, lower(COALESCE(r.name, ids.recipe_id)), ids.recipe_id
+  `).all().map((row) => ({
+    recipe_id: row.recipe_id,
+    name: row.name || row.recipe_id,
+    enabled: row.deleted ? false : row.enabled !== 0,
+    deleted: row.deleted === 1,
+    runs: row.runs,
+  }));
+}
+
 export function attributeValues(database, source, key) {
   if (!source || !ATTRIBUTE_KEY.test(key || "")) return [];
   return database.prepare(`

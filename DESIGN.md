@@ -71,7 +71,7 @@ regenic 桌面端                      页面与摘要接口
   "name": "观测统计",
   "protocol": "1",
   "start": { "command": "node", "args": ["dist/main.js"] },
-  "subscribe": ["message", "conversation", "work_item", "work_run", "delivery"],
+  "subscribe": ["message", "conversation", "work_item", "work_run", "delivery", "recipe"],
   "pages": [{ "id": "main", "nav_label": "统计", "path": "/" }],
   "summaries": [{ "slot": "recipe", "path": "/summary/recipe" }]
 }
@@ -102,6 +102,7 @@ export REGENIC_EXTENSION_DIR="$HOME/workspace"
 | 变更流 `kinds` | 启动时读取字段说明，确认 `direction`、`record_class` 等字段存在。缺少时对应指标不可用，并在页面说明原因 |
 | 变更流 `snapshot` | 首次启用、纪元变化或收到 `rebuild_required` 时，丢掉分析库，用 `cursor` 翻完快照，再从该快照的 `next` 续读 |
 | 变更流续读与 `wait` | 平时用长轮询追流，读到的 `next` 与 `epoch` 存在分析库里 |
+| 变更流 `recipe` | 只取链路的名称和是否启用，用来在筛选和「按链路」里显示名称。不读链路的步骤和配置 |
 | 扩展页面 | 「统计」导航。看板的查看、编辑和下钻都在这一页。桌面端只嵌页面，不渲染图表 |
 | 摘要位置 `recipe` | 链路页的运行次数和失败率 |
 | `window.regenic.openRecord` | 明细里打开消息、会话或运行 |
@@ -133,6 +134,7 @@ export REGENIC_EXTENSION_DIR="$HOME/workspace"
 | `deliveries` | 一次投递的当前状态 | — |
 | `applied` | 一条记录最后一次应用的位置 | `seq` |
 | `source_names` | 一个渠道上次读到的显示名和字段名 | — |
+| `recipes` | 一条链路的名称和是否启用。链路删除后行也删除，已有的运行仍按编号统计 | — |
 
 物化规则：
 
@@ -175,6 +177,8 @@ export REGENIC_EXTENSION_DIR="$HOME/workspace"
 | 链路 | 只作用在有 `recipe_id` 的数据集上 |
 
 组件遇到自己用不上的筛选就忽略，并在组件上写明。会话和消息没有链路，忽略链路筛选。未回复是当前存量，忽略时间筛选。
+
+渠道和链路在工具栏上是两个下拉按钮，不让用户手填编号。未设置时显示「渠道 全部」「链路 全部」；设置后按钮高亮、显示名称，并带一个 × 清除。下拉列出分析库里出现过的渠道（附会话数）和链路（附运行次数，停用、已删除的另行标出），超过 8 项时可搜索。选中的值在分析库里已经找不到时（例如从链路页带过来的链路没有任何数据），按钮标红并提示已经没有数据，仍按这个值筛选，由用户清除。
 
 周从周一开始。时间粒度有日、周、月，按所选时区切分。
 
@@ -407,7 +411,8 @@ interface Board {
 | POST | `/api/query` | 计算一块看板。body 为 `{ "board_id": "..." }` 时用已保存的；body 为一整块看板时试算草稿，不写入。可选 `list_views`，键是组件 id，值是 `{ offset, filters }`，只决定分页列表画出哪一页，不写入看板。返回每个组件的 `ComponentResult`。重建完成前不返回数字 |
 | POST | `/api/detail` | body 带 `board_id` 或同一份草稿、`component_id`、`key`，折线再带 `series_key`。返回这个 `key` 对应的明细，分页 |
 | POST | `/api/list` | body 带 `board_id` 或同一份草稿、`component_id`、`offset`，可带 `filters`。`filters` 的键是列表的列：`title`、`source`、`item_status`、`run_status`、`activity_on`。`title` 只匹配这一行显示的标题。字段筛选不在这次请求里，而在列表组件的 `attribute_filters`：键是正在显示的字段，值是 `{ contains }`、`{ any_of }`、`{ from, to }`、`{ within }`、`{ min, max }` 或 `{ empty }`。页面带上来的是还没保存的那一份。只在列表选定了一个渠道时生效。日期范围只匹配 `YYYY-MM-DD`，时间点范围只匹配以 `Z` 结尾的 UTC 时刻，数字范围只匹配普通十进制；格式不对的值不进入范围，不因此返回 400。返回分页列表的一页：`rows`、`total`、`offset`、`limit`。`offset` 超出时回到最后一页 |
-| GET | `/api/sources` | 分析库里出现过的会话渠道。渠道名、字段名和字段类型优先用内核目录，内核没有时用 `source_names` 里上次记下的 |
+| GET | `/api/sources` | 分析库里出现过的会话渠道和各自的会话数。渠道名、字段名和字段类型优先用内核目录，内核没有时用 `source_names` 里上次记下的 |
+| GET | `/api/recipes` | 链路筛选的选项：`recipes` 里的链路，加上运行或工单里出现过、但已被删除的链路编号。每项带名称（没有名称时为编号）、是否启用、是否已删除、运行次数 |
 | GET | `/api/attribute-values?source=&key=` | 这个渠道里某个字段已出现的值，按出现次数倒序，最多 50 个。文字字段的多选用它；枚举字段用声明的选项，不用这里的值 |
 | GET | `/api/status` | 数据截至时刻、追流状态、是否正在重建 |
 | GET | `/summary/recipe` | 链路页摘要 |
