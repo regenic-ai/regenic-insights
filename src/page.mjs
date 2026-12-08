@@ -847,10 +847,15 @@ async function openGlobalPopover(button, field) {
   pop.dataset.field = field;
   pop.onpointerdown = function (press) { press.stopPropagation(); };
   pop.onclick = function (press) { press.stopPropagation(); };
+  const rect = button.getBoundingClientRect();
+  pop.style.left = rect.left + "px";
+  pop.style.top = (rect.bottom + 6) + "px";
+  pop.innerHTML = '<div class="ptitle">' + meta.label + "<small>" + esc(meta.hint) + "</small></div>";
   document.body.appendChild(pop);
   button.classList.add("open");
   sources = await loadNames();
   if (!pop.isConnected) return;
+  paintGlobalFilters();
   const value = current.filter[field] || "";
   const options = globalOptions(field);
   const rows = [{ value: "", label: meta.all, note: "" }].concat(options);
@@ -861,9 +866,7 @@ async function openGlobalPopover(button, field) {
       return '<button type="button" class="opt gopt' + (on ? " on" : "") + '" data-v="' + esc(row.value) + '" data-label="' + esc(String(row.label).toLowerCase()) + '">' +
         "<span>" + esc(row.label) + "</span>" + (row.note ? "<em>" + esc(row.note) + "</em>" : "") + (on ? ICON.check : "") + "</button>";
     }).join("") + (options.length ? "" : '<span class="empty">' + meta.none + "</span>") + "</div></div>";
-  const rect = button.getBoundingClientRect();
   pop.style.left = Math.max(8, Math.min(rect.left, window.innerWidth - pop.offsetWidth - 8)) + "px";
-  pop.style.top = (rect.bottom + 6) + "px";
   bindFinder(pop);
   pop.querySelectorAll(".gopt").forEach(function (row) {
     row.onclick = function () {
