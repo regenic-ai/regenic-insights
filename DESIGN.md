@@ -72,7 +72,7 @@ regenic 桌面端                      页面与摘要接口
   "protocol": "1",
   "start": { "command": "node", "args": ["dist/main.js"] },
   "subscribe": ["message", "conversation", "work_item", "work_run", "delivery", "recipe"],
-  "pages": [{ "id": "main", "nav_label": "统计", "path": "/" }],
+  "pages": [{ "id": "main", "nav_label": "统计", "nav_labels": { "en": "Insights", "zh": "统计" }, "path": "/" }],
   "summaries": [{ "slot": "recipe", "path": "/summary/recipe" }]
 }
 ```

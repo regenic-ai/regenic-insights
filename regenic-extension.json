@@ -8,7 +8,7 @@
   },
   "subscribe": ["message", "conversation", "work_item", "work_run", "delivery", "recipe"],
   "pages": [
-    { "id": "main", "nav_label": "统计", "path": "/" }
+    { "id": "main", "nav_label": "统计", "nav_labels": { "en": "Insights", "zh": "统计" }, "path": "/" }
   ],
   "summaries": [
     { "slot": "recipe", "path": "/summary/recipe" }
