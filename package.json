@@ -1,9 +1,107 @@
 {
-  "name": "@bioby/regenic-insights",
-  "private": true,
+  "name": "@regenicapi/regenic-insights",
+  "version": "0.1.0",
+  "description": "按连接器、规则和 Agent 统计同步量、运行结果和耗时。",
+  "keywords": [
+    "regenic-plugin",
+    "统计",
+    "insights",
+    "dashboard"
+  ],
+  "license": "UNLICENSED",
+  "homepage": "https://github.com/regenic-ai/regenic-insights#readme",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/regenic-ai/regenic-insights.git"
+  },
   "type": "module",
+  "files": [
+    "src",
+    "regenic-extension.json",
+    "CHANGELOG.md",
+    "README.md"
+  ],
   "scripts": {
     "start": "node src/main.mjs",
     "test": "node --test test/*.test.mjs"
+  },
+  "regenic": {
+    "manifest_version": 2,
+    "plugin": true,
+    "kind": "app",
+    "displayName": "观测统计",
+    "displayNames": {
+      "en": "Insights",
+      "zh": "观测统计"
+    },
+    "publisher": {
+      "name": "百拜科技",
+      "url": "https://bioby.ai"
+    },
+    "categories": [
+      "analytics"
+    ],
+    "changelog": "CHANGELOG.md",
+    "legacyIds": [
+      "bioby.insights"
+    ],
+    "engines": {
+      "regenic": "1.0",
+      "extension_protocol": "1",
+      "page_bridge": "1"
+    },
+    "requirements": [
+      {
+        "type": "node",
+        "version": ">=20"
+      }
+    ],
+    "data_version": 1,
+    "activation": [
+      "onStartup"
+    ],
+    "restart": "none",
+    "permissions": [
+      "events:read",
+      "network:loopback"
+    ],
+    "contributes": {
+      "pages": [
+        {
+          "id": "main",
+          "nav_label": "统计",
+          "nav_labels": {
+            "en": "Insights",
+            "zh": "统计"
+          },
+          "path": "/"
+        }
+      ],
+      "summaries": [
+        {
+          "slot": "recipe",
+          "path": "/summary/recipe"
+        }
+      ],
+      "subscribe": [
+        "message",
+        "conversation",
+        "work_item",
+        "work_run",
+        "delivery",
+        "recipe"
+      ]
+    },
+    "runtime": {
+      "start": {
+        "command": "node",
+        "args": [
+          "src/main.mjs"
+        ]
+      }
+    }
+  },
+  "publishConfig": {
+    "access": "public"
   }
 }
