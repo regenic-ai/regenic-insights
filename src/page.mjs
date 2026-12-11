@@ -229,7 +229,9 @@ export function pageHtml() {
   .empty-board { grid-column: 1 / -1; grid-row: span 6; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 12px; border: 1.5px dashed var(--line-2); border-radius: 14px; color: var(--muted); }
   .empty-board h2 { margin: 0; font-size: 16px; color: var(--ink); font-weight: 600; }
   .empty-board p { margin: 0; }
-  .loading { grid-column: 1 / -1; grid-row: span 4; display: grid; place-items: center; color: var(--muted); }
+  .gfilter:empty { display: none; }
+  .loading { grid-column: 1 / -1; grid-row: span 6; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 8px; color: var(--muted); }
+  .loading strong { font-size: 15px; font-weight: 600; color: var(--ink); }
 
   .scrim { position: fixed; inset: 0; background: var(--scrim); z-index: 8; opacity: 0; pointer-events: none; transition: opacity .18s; }
   .scrim.on { opacity: 1; pointer-events: auto; }
@@ -383,7 +385,7 @@ export function pageHtml() {
     <button class="btn plain icon" id="more" type="button" title="更多"></button>
     <div class="menu" id="menu" hidden></div>
   </div>
-  <div class="canvas" id="canvas"><div class="loading">加载中…</div></div>
+  <div class="canvas" id="canvas"><div class="loading"><strong>正在打开</strong><span>整理完数据后会显示看板</span></div></div>
 </div>
 
 <div class="scrim" id="scrim"></div>
@@ -727,19 +729,23 @@ $("#types").innerHTML = TYPES.map(function (type) {
 
 async function boot() {
   status = await api("/api/status");
+  boards = await api("/api/boards");
+  if (!Array.isArray(boards)) boards = [];
+  boards.forEach(function (board) {
+    if (board && board.filter) board._savedRecipe = board.filter.recipe_id || "";
+  });
+  const wanted = (current && current.id) || params.get("board") || "automation";
+  current = boards.filter(function (board) { return board.id === wanted; })[0] || boards[0];
+  if (urlRecipe && current && current.filter && !current.filter.recipe_id) current.filter.recipe_id = urlRecipe;
+  if (!status.rebuilding) sources = await loadNames();
+  if (current) paintChrome();
+  else paintSync();
   if (status.rebuilding) {
-    paintSync();
-    $("#canvas").innerHTML = '<div class="loading">' + esc(status.progress || "正在整理数据") + "，完成后显示看板</div>";
+    $("#canvas").innerHTML = '<div class="loading"><strong>正在整理数据</strong><span>' +
+      esc((status.progress || "正在整理数据") + "，完成后显示看板") + "</span></div>";
     setTimeout(boot, 1500);
     return;
   }
-  boards = await api("/api/boards");
-  boards.forEach(function (board) { board._savedRecipe = board.filter.recipe_id || ""; });
-  const wanted = (current && current.id) || params.get("board") || "automation";
-  current = boards.filter(function (board) { return board.id === wanted; })[0] || boards[0];
-  if (urlRecipe && !current.filter.recipe_id) current.filter.recipe_id = urlRecipe;
-  sources = await loadNames();
-  paintChrome();
   await query();
 }
 
