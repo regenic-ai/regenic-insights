@@ -84,7 +84,7 @@ const server = createServer(async (request, response) => {
       const body = JSON.parse(await readBody(request));
       const board = body.board_id ? boards.get(body.board_id) : body;
       if (!board) {
-        send(response, 404, { error: "看板不存在" });
+        send(response, 404, { error: "仪表盘不存在" });
         return;
       }
       send(response, 200, cached("board", board, () => queryBoard(store.database, board)));
@@ -98,7 +98,7 @@ const server = createServer(async (request, response) => {
       const body = JSON.parse(await readBody(request));
       const board = body.components ? body : boards.get(body.board_id);
       if (!board) {
-        send(response, 404, { error: "看板不存在" });
+        send(response, 404, { error: "仪表盘不存在" });
         return;
       }
       send(response, 200, queryDetail(store.database, board, body));
@@ -112,7 +112,7 @@ const server = createServer(async (request, response) => {
       const body = JSON.parse(await readBody(request));
       const board = body.components ? body : boards.get(body.board_id);
       if (!board) {
-        send(response, 404, { error: "看板不存在" });
+        send(response, 404, { error: "仪表盘不存在" });
         return;
       }
       send(response, 200, cached("list", [board, body], () => queryList(store.database, board, body)));

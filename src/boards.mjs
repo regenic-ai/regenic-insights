@@ -66,7 +66,7 @@ export function openBoards(path) {
       if (RESERVED.has(board.id)) {
         board.builtin = true;
       } else if (board.builtin) {
-        throw new BoardError("自建看板不能标记为内置");
+        throw new BoardError("自建仪表盘不能标记为内置");
       }
       boards[board.id] = board;
       persist(path, boards);
@@ -74,7 +74,7 @@ export function openBoards(path) {
     },
     copy(id) {
       const source = boards[id];
-      if (!source) throw new BoardError("看板不存在", 404);
+      if (!source) throw new BoardError("仪表盘不存在", 404);
       const next = validateBoard({
         ...structuredClone(source),
         id: `board_${randomBytes(8).toString("hex")}`,
@@ -86,14 +86,14 @@ export function openBoards(path) {
       return structuredClone(next);
     },
     remove(id) {
-      if (RESERVED.has(id)) throw new BoardError("内置看板不能删除");
-      if (!boards[id]) throw new BoardError("看板不存在", 404);
+      if (RESERVED.has(id)) throw new BoardError("内置仪表盘不能删除");
+      if (!boards[id]) throw new BoardError("仪表盘不存在", 404);
       delete boards[id];
       persist(path, boards);
     },
     reset(id) {
       const builtin = builtinBoards()[id];
-      if (!builtin) throw new BoardError("只有内置看板可以重置");
+      if (!builtin) throw new BoardError("只有内置仪表盘可以重置");
       boards[id] = builtin;
       persist(path, boards);
       return structuredClone(builtin);

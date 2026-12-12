@@ -34,10 +34,10 @@ export class BoardError extends Error {
 }
 
 export function validateBoard(input) {
-  if (!input || typeof input.id !== "string" || !input.id.trim()) throw new BoardError("看板缺少 id");
-  if (typeof input.title !== "string" || !input.title.trim()) throw new BoardError("看板缺少标题");
-  if (!Array.isArray(input.components) || !Array.isArray(input.layout)) throw new BoardError("看板缺少组件或布局");
-  if (input.components.length > 12) throw new BoardError("一块看板最多 12 个组件");
+  if (!input || typeof input.id !== "string" || !input.id.trim()) throw new BoardError("仪表盘缺少 id");
+  if (typeof input.title !== "string" || !input.title.trim()) throw new BoardError("仪表盘缺少标题");
+  if (!Array.isArray(input.components) || !Array.isArray(input.layout)) throw new BoardError("仪表盘缺少组件或布局");
+  if (input.components.length > 12) throw new BoardError("一个仪表盘最多 12 个组件");
   const seen = new Set();
   for (const component of input.components) validateComponent(component, seen);
   const placed = new Set();
