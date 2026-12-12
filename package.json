@@ -1,6 +1,6 @@
 {
   "name": "@regenicapi/regenic-insights",
-  "version": "0.1.1",
+  "version": "0.1.2",
   "description": "按连接器、规则和 Agent 统计同步量、运行结果和耗时。",
   "keywords": [
     "regenic-plugin",
