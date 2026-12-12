@@ -369,7 +369,7 @@ export function pageHtml() {
 <div class="app">
   <header class="bar1">
     <nav class="tabs" id="tabs"></nav>
-    <button class="add-board" id="new-board" type="button" title="新建看板"></button>
+    <button class="add-board" id="new-board" type="button" title="新建仪表盘"></button>
   </header>
   <div class="toolbar">
     <div class="seg" id="preset">
@@ -385,7 +385,7 @@ export function pageHtml() {
     <button class="btn plain icon" id="more" type="button" title="更多"></button>
     <div class="menu" id="menu" hidden></div>
   </div>
-  <div class="canvas" id="canvas"><div class="loading"><strong>正在打开</strong><span>整理完数据后会显示看板</span></div></div>
+  <div class="canvas" id="canvas"><div class="loading"><strong>正在打开</strong><span>整理完数据后会显示仪表盘</span></div></div>
 </div>
 
 <div class="scrim" id="scrim"></div>
@@ -742,7 +742,7 @@ async function boot() {
   else paintSync();
   if (status.rebuilding) {
     $("#canvas").innerHTML = '<div class="loading"><strong>正在整理数据</strong><span>' +
-      esc((status.progress || "正在整理数据") + "，完成后显示看板") + "</span></div>";
+      esc((status.progress || "正在整理数据") + "，完成后显示仪表盘") + "</span></div>";
     setTimeout(boot, 1500);
     return;
   }
@@ -808,7 +808,7 @@ function paintChrome() {
 }
 
 const GLOBAL_FILTERS = {
-  channel: { label: "渠道", all: "全部渠道", hint: "看板上的组件都只看这个渠道", none: "还没有会话" },
+  channel: { label: "渠道", all: "全部渠道", hint: "仪表盘上的组件都只看这个渠道", none: "还没有会话" },
   recipe_id: { label: "链路", all: "全部链路", hint: "运行图表和分页列表只看这条链路", none: "还没有链路" }
 };
 function globalOptions(field) {
@@ -1017,7 +1017,7 @@ function render(result, tickets) {
   const canvas = $("#canvas");
   canvas.innerHTML = "";
   if (!current.components.length) {
-    canvas.innerHTML = '<div class="empty-board"><h2>从一个图表开始</h2><p>选一个图形和指标，放到这块看板上。</p><button class="btn primary" type="button" id="empty-add">' + ICON.plus + "<span>添加组件</span></button></div>";
+    canvas.innerHTML = '<div class="empty-board"><h2>从一个图表开始</h2><p>选一个图形和指标，放到这个仪表盘上。</p><button class="btn primary" type="button" id="empty-add">' + ICON.plus + "<span>添加组件</span></button></div>";
     $("#empty-add").onclick = function () { openDrawer(null); };
     return;
   }
@@ -1438,7 +1438,7 @@ function paintViewState(card, component) {
   const dirty = Boolean(viewEdits[listKey(component.id)]);
   node.hidden = !dirty;
   node.innerHTML = dirty
-    ? '<span class="vlabel" title="筛选和排序只在这里生效，保存后才会写进看板">视图已修改</span>' +
+    ? '<span class="vlabel" title="筛选和排序只在这里生效，保存后才会写进仪表盘">视图已修改</span>' +
       '<button type="button" data-vreset>还原</button><button type="button" class="save" data-vsave>保存</button>'
     : "";
   if (!dirty) return;
@@ -2067,7 +2067,7 @@ function openDrawer(component) {
   sources = null;
   $("#drawer-title").textContent = creating ? "添加组件" : "编辑组件";
   $("#d-delete").hidden = creating;
-  $("#d-apply").textContent = creating ? "添加到看板" : "完成";
+  $("#d-apply").textContent = creating ? "添加到仪表盘" : "完成";
   paintDrawer();
   openPanel("#drawer");
 }
@@ -2554,10 +2554,10 @@ function closeMenu() {
 function paintMenu() {
   const items = [
     '<button type="button" data-m="rename">' + ICON.rename + "重命名</button>",
-    '<button type="button" data-m="copy">' + ICON.copy + "复制看板</button>"
+    '<button type="button" data-m="copy">' + ICON.copy + "复制仪表盘</button>"
   ];
   if (current.builtin) items.push('<button type="button" data-m="reset">' + ICON.reset + "恢复默认布局</button>");
-  else items.push('<div class="sep"></div><button type="button" class="danger' + (deleteArmed ? " armed" : "") + '" data-m="delete">' + ICON.trash + (deleteArmed ? "再点一次确认删除" : "删除看板") + "</button>");
+  else items.push('<div class="sep"></div><button type="button" class="danger' + (deleteArmed ? " armed" : "") + '" data-m="delete">' + ICON.trash + (deleteArmed ? "再点一次确认删除" : "删除仪表盘") + "</button>");
   $("#menu").innerHTML = items.join("");
   $("#menu").querySelectorAll("button").forEach(function (button) {
     button.onclick = function (event) { event.stopPropagation(); menuAction(button.dataset.m); };
@@ -2619,7 +2619,7 @@ document.addEventListener("keydown", function (event) {
 $("#new-board").onclick = async function () {
   const id = "board_" + Date.now().toString(16);
   const created = await api("/api/boards/" + encodeURIComponent(id), "PUT", {
-    id: id, title: "未命名看板", builtin: false,
+    id: id, title: "未命名仪表盘", builtin: false,
     filter: { range: { kind: "relative", preset: "last_7_days" }, timezone: localZone },
     components: [], layout: []
   });
