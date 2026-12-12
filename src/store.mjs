@@ -98,12 +98,10 @@ export function openStore(path) {
   mkdirSync(dirname(path), { recursive: true });
   const database = new DatabaseSync(path);
   database.exec(`PRAGMA journal_mode = WAL; PRAGMA synchronous = NORMAL; PRAGMA busy_timeout = 5000;`);
-  const version = readMeta(database, "schema_version");
-  if (version && version !== SCHEMA_VERSION) {
+  // A rebuild can be killed after it drops the tables and before it records the version.
+  // Creating the schema again then crashes on "table meta already exists", and the app never listens.
+  if (readMeta(database, "schema_version") !== SCHEMA_VERSION) {
     reset(database);
-  } else if (!version) {
-    database.exec(SCHEMA);
-    writeMeta(database, "schema_version", SCHEMA_VERSION);
   }
   ensureRunTokenColumns(database);
   ensureSourceNames(database);
