@@ -1,7 +1,7 @@
 export const DATASETS = ["work_runs", "conversations", "messages"];
 
 export const MEASURES = {
-  work_runs: ["run_count", "failure_rate", "failed_count", "uncached_input_tokens", "cache_read_tokens", "cache_write_tokens", "output_tokens"],
+  work_runs: ["run_count", "completed_count", "failure_rate", "failed_count", "uncached_input_tokens", "cache_read_tokens", "cache_write_tokens", "output_tokens"],
   conversations: ["first_response_median", "first_response_p90", "unanswered_count", "unreplied_count"],
   messages: ["inbound_count"],
 };
@@ -20,23 +20,29 @@ export const LIST_SORTS = [
   "title",
   "source",
   "item_status",
+  "run_count",
+  "completed_count",
+  "failed_count",
   "uncached_input_tokens",
   "cache_read_tokens",
   "cache_write_tokens",
   "output_tokens",
 ];
 /** Newest and largest first; names, statuses and fields start from the top of the alphabet or lifecycle. */
-export const LIST_SORTS_DESC = ["last_activity", "last_run", "uncached_input_tokens", "cache_read_tokens", "cache_write_tokens", "output_tokens"];
+export const LIST_SORTS_DESC = ["last_activity", "last_run", "run_count", "completed_count", "failed_count", "uncached_input_tokens", "cache_read_tokens", "cache_write_tokens", "output_tokens"];
 export const LIST_BASE_COLUMNS = [
   "source",
   "item_status",
   "run",
-  "result",
+  "run_count",
+  "completed_count",
+  "failed_count",
   "uncached_input_tokens",
   "cache_read_tokens",
   "cache_write_tokens",
   "output_tokens",
   "last_activity",
+  "result",
 ];
 /** Calendar windows in the board's time zone; weeks start on Monday, "this" windows cover the whole week or month. */
 export const ATTRIBUTE_WITHIN = ["today", "yesterday", "this_week", "last_7_days", "this_month", "last_month", "last_30_days"];
@@ -45,13 +51,14 @@ export const LIST_RUN_STATUSES = ["none", "running", "waiting_human", "completed
 
 /** Measures that share one axis. A chart may compare inside one group, never across groups. */
 export const SCALES = [
-  ["run_count", "failed_count"],
+  ["run_count", "completed_count", "failed_count"],
   ["uncached_input_tokens", "cache_read_tokens", "cache_write_tokens", "output_tokens"],
   ["first_response_median", "first_response_p90"],
 ];
 
 export const ADDITIVE = new Set([
   "run_count",
+  "completed_count",
   "failed_count",
   "unanswered_count",
   "unreplied_count",

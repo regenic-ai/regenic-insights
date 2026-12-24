@@ -479,6 +479,7 @@ const LIST_FROZEN_MAX = 5;
 const WITHIN = [["today", "今天"], ["yesterday", "昨天"], ["this_week", "本周"], ["last_7_days", "近 7 天"], ["this_month", "本月"], ["last_month", "上月"], ["last_30_days", "近 30 天"]];
 const MEASURES = [
   ["run_count", "运行次数", "work_runs", true],
+  ["completed_count", "成功次数", "work_runs", true],
   ["failure_rate", "失败率", "work_runs", false],
   ["uncached_input_tokens", "未缓存输入", "work_runs", false],
   ["cache_read_tokens", "缓存读", "work_runs", false],
@@ -493,7 +494,7 @@ const MEASURES = [
 ];
 const DATASET_LABEL = { work_runs: "自动化运行", conversations: "会话", messages: "消息" };
 const SCALES = [
-  ["run_count", "failed_count"],
+  ["run_count", "completed_count", "failed_count"],
   ["uncached_input_tokens", "cache_read_tokens", "cache_write_tokens", "output_tokens"],
   ["first_response_median", "first_response_p90"]
 ];
@@ -1267,25 +1268,31 @@ const LIST_BASE = [
   ["run", "最近运行", "148px", function (row) {
     return '<span class="run-cell">' + badge(RUN_STATUS, row.run_status, "—") + (row.run_at ? "<time>" + esc(clock(row.run_at)) + "</time>" : "") + "</span>";
   }],
-  ["result", "执行结果", "220px", function (row) { return softCell(row.result_summary); }],
+  ["run_count", "运行次数", "80px", function (row) { return '<span class="soft num">' + esc(countText(row.run_count)) + "</span>"; }],
+  ["completed_count", "成功数", "72px", function (row) { return '<span class="soft num">' + esc(countText(row.completed_count)) + "</span>"; }],
+  ["failed_count", "失败数", "72px", function (row) { return '<span class="soft num">' + esc(countText(row.failed_count)) + "</span>"; }],
   ["uncached_input_tokens", "未缓存输入", "88px", function (row) { return '<span class="soft num">' + esc(countText(row.uncached_input_tokens)) + "</span>"; }],
   ["cache_read_tokens", "缓存读", "88px", function (row) { return '<span class="soft num">' + esc(countText(row.cache_read_tokens)) + "</span>"; }],
   ["cache_write_tokens", "缓存写", "88px", function (row) { return '<span class="soft num">' + esc(countText(row.cache_write_tokens)) + "</span>"; }],
   ["output_tokens", "输出 token", "88px", function (row) { return '<span class="soft num">' + esc(countText(row.output_tokens)) + "</span>"; }],
-  ["last_activity", "最近活动", "104px", function (row) { return "<time>" + esc(clock(row.last_activity_at)) + "</time>"; }]
+  ["last_activity", "最近活动", "104px", function (row) { return "<time>" + esc(clock(row.last_activity_at)) + "</time>"; }],
+  ["result", "执行结果", "220px", function (row) { return softCell(row.result_summary); }]
 ];
-const NUMERIC_COLUMNS = ["uncached_input_tokens", "cache_read_tokens", "cache_write_tokens", "output_tokens"];
+const NUMERIC_COLUMNS = ["run_count", "completed_count", "failed_count", "uncached_input_tokens", "cache_read_tokens", "cache_write_tokens", "output_tokens"];
 const COLUMN_SORT = {
   source: "source",
   item_status: "item_status",
   run: "last_run",
+  run_count: "run_count",
+  completed_count: "completed_count",
+  failed_count: "failed_count",
   uncached_input_tokens: "uncached_input_tokens",
   cache_read_tokens: "cache_read_tokens",
   cache_write_tokens: "cache_write_tokens",
   output_tokens: "output_tokens",
   last_activity: "last_activity"
 };
-const SORTS_DESC = ["last_activity", "last_run", "uncached_input_tokens", "cache_read_tokens", "cache_write_tokens", "output_tokens"];
+const SORTS_DESC = ["last_activity", "last_run", "run_count", "completed_count", "failed_count", "uncached_input_tokens", "cache_read_tokens", "cache_write_tokens", "output_tokens"];
 function sortOf(component) { return component.sort || "last_activity"; }
 function naturalDir(sort) { return SORTS_DESC.indexOf(sort) >= 0 ? "desc" : "asc"; }
 function sortDirOf(component) {

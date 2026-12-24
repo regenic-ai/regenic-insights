@@ -442,6 +442,9 @@ test("order attributes and reported run usage stay empty until present", () => {
     assert.equal(row.attributes.creator_name, "Ada");
     assert.equal(row.attributes.selected_on, "2026-11-02");
     assert.equal(row.result_summary, "已回复达人");
+    assert.equal(row.run_count, 2);
+    assert.equal(row.completed_count, 2);
+    assert.equal(row.failed_count, 0);
     assert.equal(row.uncached_input_tokens, 100);
     assert.equal(row.cache_read_tokens, 40);
     assert.equal(row.cache_write_tokens, 0);
@@ -483,6 +486,136 @@ test("order attributes and reported run usage stay empty until present", () => {
     assert.equal(component(result, "uncached").value, 100);
     assert.equal(component(result, "read").value, 40);
     assert.equal(component(result, "out").value, 10);
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test("success count and list totals follow the selected time and recipe", () => {
+  const { store, root } = tempStore();
+  try {
+    store.apply({
+      seq: "1",
+      kind: "conversation",
+      op: "upsert",
+      record_id: "crm-delivery:1",
+      at: "2026-12-01T00:00:00.000Z",
+      record: { display_name: "订单 1", source: "crm-delivery", last_activity_at: "2026-12-02T03:00:00.000Z" },
+    });
+    store.apply({
+      seq: "2",
+      kind: "work_item",
+      op: "upsert",
+      record_id: "item-1",
+      at: "2026-12-01T01:00:00.000Z",
+      record: { thread_id: "crm-delivery:1", recipe_id: "recipe-1", status: "done", created_at: "2026-12-01T01:00:00.000Z", updated_at: "2026-12-02T03:00:00.000Z" },
+    });
+    store.apply({
+      seq: "3",
+      kind: "work_item",
+      op: "upsert",
+      record_id: "item-2",
+      at: "2026-12-02T01:00:00.000Z",
+      record: { thread_id: "crm-delivery:1", recipe_id: "recipe-2", status: "failed", created_at: "2026-12-02T01:00:00.000Z", updated_at: "2026-12-02T04:00:00.000Z" },
+    });
+    store.apply({
+      seq: "4",
+      kind: "work_run",
+      op: "upsert",
+      record_id: "run-ok",
+      at: "2026-12-01T01:02:00.000Z",
+      record: {
+        work_item_id: "item-1",
+        recipe_id: "recipe-1",
+        executor_type: "agent",
+        trigger_kind: "push",
+        status: "completed",
+        created_at: "2026-12-01T01:02:00.000Z",
+        updated_at: "2026-12-01T01:02:00.000Z",
+        result_summary: "昨天成功",
+        uncached_input_tokens: 30,
+        output_tokens: 4,
+      },
+    });
+    store.apply({
+      seq: "5",
+      kind: "work_run",
+      op: "upsert",
+      record_id: "run-fail",
+      at: "2026-12-02T02:00:00.000Z",
+      record: {
+        work_item_id: "item-2",
+        recipe_id: "recipe-2",
+        executor_type: "agent",
+        trigger_kind: "push",
+        status: "failed",
+        created_at: "2026-12-02T02:00:00.000Z",
+        updated_at: "2026-12-02T02:00:00.000Z",
+        result_summary: "今天失败",
+        uncached_input_tokens: 70,
+        output_tokens: 6,
+      },
+    });
+    const board = {
+      id: "runs",
+      title: "运行",
+      builtin: false,
+      filter: { range: { kind: "relative", preset: "last_7_days" }, timezone: "UTC" },
+      components: [
+        { id: "ok", title: "成功次数", dataset: "work_runs", measure: "completed_count", presentation: "number" },
+        { id: "bad", title: "已失败次数", dataset: "work_runs", measure: "failed_count", presentation: "number" },
+        { id: "list", dataset: "conversations", measure: "orchestration", presentation: "list", source: "crm-delivery" },
+      ],
+      layout: [
+        { component_id: "ok", x: 0, y: 0, w: 4, h: 2 },
+        { component_id: "bad", x: 4, y: 0, w: 4, h: 2 },
+        { component_id: "list", x: 0, y: 2, w: 12, h: 4 },
+      ],
+    };
+    const week = queryBoard(store.database, board, now);
+    assert.equal(component(week, "ok").value, 1);
+    assert.equal(component(week, "bad").value, 1);
+    const weekRow = component(week, "list").rows[0];
+    assert.equal(weekRow.run_count, 2);
+    assert.equal(weekRow.completed_count, 1);
+    assert.equal(weekRow.failed_count, 1);
+    assert.equal(weekRow.uncached_input_tokens, 100);
+    assert.equal(weekRow.output_tokens, 10);
+    assert.equal(weekRow.result_summary, "今天失败");
+    const today = queryBoard(store.database, {
+      ...board,
+      filter: { range: { kind: "relative", preset: "today" }, timezone: "UTC" },
+    }, now);
+    assert.equal(component(today, "ok").value, 0);
+    assert.equal(component(today, "bad").value, 0);
+    const todayRow = component(today, "list").rows[0];
+    assert.equal(todayRow.run_count, 0);
+    assert.equal(todayRow.completed_count, 0);
+    assert.equal(todayRow.failed_count, 0);
+    assert.equal(todayRow.uncached_input_tokens, null);
+    assert.equal(todayRow.result_summary, "今天失败");
+    const recipe = queryBoard(store.database, {
+      ...board,
+      filter: { ...board.filter, recipe_id: "recipe-1" },
+    }, now);
+    const recipeRow = component(recipe, "list").rows[0];
+    assert.equal(recipeRow.run_count, 1);
+    assert.equal(recipeRow.completed_count, 1);
+    assert.equal(recipeRow.failed_count, 0);
+    assert.equal(recipeRow.uncached_input_tokens, 30);
+    assert.equal(recipeRow.result_summary, "昨天成功");
+    const pie = validateBoard({
+      ...board,
+      components: [
+        { id: "pie", title: "成功", dataset: "work_runs", measure: "completed_count", presentation: "pie", split: "status" },
+        board.components[2],
+      ],
+      layout: [
+        { component_id: "pie", x: 0, y: 0, w: 4, h: 4 },
+        { component_id: "list", x: 4, y: 0, w: 8, h: 4 },
+      ],
+    });
+    assert.equal(pie.components[0].measure, "completed_count");
   } finally {
     rmSync(root, { recursive: true, force: true });
   }

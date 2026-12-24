@@ -187,11 +187,11 @@ function listPage(database, component, filter, now, offset, filters = {}) {
     SELECT c.thread_id, c.display_name, c.source, c.last_activity_at, c.is_unreplied, c.attributes_json,
            i.status AS item_status,
            r.id AS run_id, r.status AS run_status, r.created_at AS run_at, r.result_summary,
-           r.uncached_input_tokens, r.cache_read_tokens, r.cache_write_tokens, r.output_tokens
+           ${query.select}
     ${query.from}
     ORDER BY ${query.order}
     LIMIT ? OFFSET ?
-  `).all(...query.params, size, start);
+  `).all(...query.selectParams, ...query.params, size, start);
   return {
     presentation: "list",
     style: total === 0 ? "zero" : "value",
@@ -259,6 +259,24 @@ function listSource(component, filter) {
   return component.source || filter.channel || "";
 }
 
+/** Runs of this conversation whose created_at falls in the board range, and the board recipe when one is set. */
+function listRunScope(filter, range) {
+  const recipe = filter.recipe_id ? "AND wr.recipe_id = ?" : "";
+  const from = `
+    FROM work_runs wr
+    JOIN work_items wi ON wi.id = wr.work_item_id
+    WHERE wi.thread_id = c.thread_id
+      AND wr.created_at >= ? AND wr.created_at < ?
+      ${recipe}
+  `;
+  const one = () => filter.recipe_id ? [range.from, range.to, filter.recipe_id] : [range.from, range.to];
+  return {
+    count: (status) => `(SELECT COUNT(*) ${from}${status ? ` AND wr.status = '${status}'` : ""})`,
+    token: (column) => `(SELECT SUM(wr.${column}) ${from})`,
+    params: (times) => Array.from({ length: times }, one).flat(),
+  };
+}
+
 /**
  * Each conversation joins its latest work item (inside the board's recipe when one is set)
  * and that item's latest run. Indexed lookups keep this per row, so the page never loads
@@ -305,7 +323,18 @@ function listQuery(component, filter, now, filters, database) {
   if (source) {
     applyAttributeFilters(where, params, expandEnumChoices(database, source, component.attribute_filters), range.timezone, now);
   }
+  const scoped = listRunScope(filter, range);
   return {
+    select: `
+           ${scoped.count()} AS run_count,
+           ${scoped.count("completed")} AS completed_count,
+           ${scoped.count("failed")} AS failed_count,
+           ${scoped.token("uncached_input_tokens")} AS uncached_input_tokens,
+           ${scoped.token("cache_read_tokens")} AS cache_read_tokens,
+           ${scoped.token("cache_write_tokens")} AS cache_write_tokens,
+           ${scoped.token("output_tokens")} AS output_tokens
+    `,
+    selectParams: scoped.params(7),
     from: `
       FROM conversations c
       LEFT JOIN work_items i ON i.id = (
@@ -344,7 +373,9 @@ function listOrder(database, source, component) {
   if (sort === "title") return last("lower(COALESCE(NULLIF(c.display_name, ''), c.thread_id))");
   if (sort === "source") return last("c.source");
   if (sort === "item_status") return `${rank("i.status", LIST_ITEM_STATUSES)} ${dir}, ${byActivity}`;
-  if (["uncached_input_tokens", "cache_read_tokens", "cache_write_tokens", "output_tokens"].includes(sort)) return last(`r.${sort}`);
+  if (["run_count", "completed_count", "failed_count", "uncached_input_tokens", "cache_read_tokens", "cache_write_tokens", "output_tokens"].includes(sort)) {
+    return last(sort);
+  }
   const key = sort.startsWith("attr:") ? sort.slice(5) : "";
   if (!source || !ATTRIBUTE_KEY.test(key)) return byActivity;
   const value = `json_extract(c.attributes_json, '$.${key}')`;
@@ -404,6 +435,9 @@ function listRow(row) {
     run_at: row.run_at ?? null,
     attributes: attributesOf(row.attributes_json),
     result_summary: row.result_summary ?? null,
+    run_count: row.run_count ?? 0,
+    completed_count: row.completed_count ?? 0,
+    failed_count: row.failed_count ?? 0,
     uncached_input_tokens: row.uncached_input_tokens ?? null,
     cache_read_tokens: row.cache_read_tokens ?? null,
     cache_write_tokens: row.cache_write_tokens ?? null,
@@ -652,6 +686,7 @@ function measureValue(measure, rows) {
     || measure === "cache_write_tokens"
     || measure === "output_tokens"
   ) return sumTokens(rows, measure);
+  if (measure === "completed_count") return counted(rows.filter((row) => row.status === "completed"));
   if (measure === "failed_count") return counted(rows.filter((row) => row.status === "failed"));
   if (measure === "unanswered_count") {
     return counted(rows.filter((row) => row.first_response_ms == null));
