@@ -5,6 +5,8 @@ import {
   ENUMS,
   FAILED_NOTE,
   LIST_BASE_COLUMNS,
+  LIST_BASE_COLUMNS_ADDED,
+  LIST_BASE_COLUMNS_REV,
   LIST_ITEM_STATUSES,
   LIST_MEASURE,
   LIST_RUN_STATUSES,
@@ -1066,6 +1068,27 @@ function checkColumnWidths(value) {
   }
 }
 
+/** Old saved whitelists never had a chance to include the new run columns, so fill them in once. */
+export function migrateListBaseColumns(component) {
+  if (component?.presentation !== "list" || !Array.isArray(component.base_columns)) return false;
+  if (component.base_columns_rev === LIST_BASE_COLUMNS_REV) return false;
+  const shown = new Set(component.base_columns);
+  for (const key of LIST_BASE_COLUMNS_ADDED) shown.add(key);
+  component.base_columns = LIST_BASE_COLUMNS.filter((key) => shown.has(key));
+  component.base_columns_rev = LIST_BASE_COLUMNS_REV;
+  return true;
+}
+
+function keptBaseColumns(component) {
+  if (!Array.isArray(component.base_columns)) return {};
+  const next = { ...component, base_columns: [...component.base_columns] };
+  migrateListBaseColumns(next);
+  return {
+    base_columns: LIST_BASE_COLUMNS.filter((key) => next.base_columns.includes(key)),
+    base_columns_rev: LIST_BASE_COLUMNS_REV,
+  };
+}
+
 function keptColumnWidths(component) {
   const base = Array.isArray(component.base_columns) ? component.base_columns : LIST_BASE_COLUMNS;
   const attributes = component.columns || [];
@@ -1226,9 +1249,7 @@ function normalizeComponent(component) {
           ...(component.source ? { source: component.source } : {}),
           ...(component.columns?.length ? { columns: component.columns } : {}),
           ...(component.page_size && component.page_size !== LIST_PAGE ? { page_size: component.page_size } : {}),
-          ...(Array.isArray(component.base_columns)
-            ? { base_columns: LIST_BASE_COLUMNS.filter((key) => component.base_columns.includes(key)) }
-            : {}),
+          ...keptBaseColumns(component),
           ...(component.in_range ? { in_range: true } : {}),
           ...(component.item_statuses?.length ? { item_statuses: pickStatuses(component.item_statuses, LIST_ITEM_STATUSES) } : {}),
           ...(component.run_statuses?.length ? { run_statuses: pickStatuses(component.run_statuses, LIST_RUN_STATUSES) } : {}),

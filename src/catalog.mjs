@@ -44,6 +44,9 @@ export const LIST_BASE_COLUMNS = [
   "last_activity",
   "result",
 ];
+/** Columns added after lists could already save a column whitelist. */
+export const LIST_BASE_COLUMNS_ADDED = ["run_count", "completed_count", "failed_count"];
+export const LIST_BASE_COLUMNS_REV = 2;
 /** Calendar windows in the board's time zone; weeks start on Monday, "this" windows cover the whole week or month. */
 export const ATTRIBUTE_WITHIN = ["today", "yesterday", "this_week", "last_7_days", "this_month", "last_month", "last_30_days"];
 export const LIST_ITEM_STATUSES = ["none", "open", "running", "waiting_human", "done", "failed", "skipped"];

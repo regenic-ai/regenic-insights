@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { mkdtempSync, rmSync } from "node:fs";
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
@@ -122,6 +122,44 @@ test("rejects a pie of failure rate, keeps boards outside the analytics file, an
     assert.equal(detail.total, 2);
     store.reset();
     assert.equal(saved.get("automation").title, "自动化效果");
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test("saved list columns pick up the new run counts once", () => {
+  const { root } = tempStore();
+  try {
+    const path = join(root, "boards.json");
+    writeFileSync(path, JSON.stringify({
+      boards: {
+        orders: {
+          id: "orders",
+          title: "订单",
+          builtin: false,
+          filter: { range: { kind: "relative", preset: "last_7_days" }, timezone: "UTC" },
+          components: [{
+            id: "list",
+            title: "订单",
+            dataset: "conversations",
+            measure: "orchestration",
+            presentation: "list",
+            base_columns: ["last_activity", "result"],
+          }],
+          layout: [{ component_id: "list", x: 0, y: 0, w: 12, h: 8 }],
+        },
+      },
+    }));
+    const first = openBoards(path).get("orders").components[0];
+    assert.deepEqual(first.base_columns, ["run_count", "completed_count", "failed_count", "last_activity", "result"]);
+    assert.equal(first.base_columns_rev, 2);
+    const stored = JSON.parse(readFileSync(path, "utf8")).boards.orders.components[0];
+    assert.deepEqual(stored.base_columns, first.base_columns);
+    stored.base_columns = ["last_activity", "result"];
+    stored.base_columns_rev = 2;
+    writeFileSync(path, JSON.stringify({ boards: { orders: { ...openBoards(path).get("orders"), components: [stored] } } }));
+    const again = openBoards(path).get("orders").components[0];
+    assert.deepEqual(again.base_columns, ["last_activity", "result"]);
   } finally {
     rmSync(root, { recursive: true, force: true });
   }
@@ -467,11 +505,20 @@ test("order attributes and reported run usage stay empty until present", () => {
       ...board,
       components: [{ ...board.components[0], base_columns: ["last_activity", "output_tokens"] }, ...board.components.slice(1)],
     });
-    assert.deepEqual(trimmed.components[0].base_columns, ["output_tokens", "last_activity"]);
+    assert.deepEqual(trimmed.components[0].base_columns, ["run_count", "completed_count", "failed_count", "output_tokens", "last_activity"]);
+    assert.equal(trimmed.components[0].base_columns_rev, 2);
     assert.deepEqual(validateBoard({
       ...board,
       components: [{ ...board.components[0], base_columns: [] }, ...board.components.slice(1)],
-    }).components[0].base_columns, []);
+    }).components[0].base_columns, ["run_count", "completed_count", "failed_count"]);
+    assert.deepEqual(validateBoard({
+      ...board,
+      components: [{
+        ...board.components[0],
+        base_columns: ["output_tokens", "last_activity"],
+        base_columns_rev: 2,
+      }, ...board.components.slice(1)],
+    }).components[0].base_columns, ["output_tokens", "last_activity"]);
     assert.throws(() => validateBoard({
       ...board,
       components: [{ ...board.components[0], base_columns: ["prompt"] }, ...board.components.slice(1)],

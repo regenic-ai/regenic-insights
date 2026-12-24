@@ -1318,8 +1318,14 @@ function headCell(component, id, sort, label, numeric, index) {
     '<i class="grip" data-grip title="拖动调整列宽，双击恢复"></i></span>';
 }
 
+const LIST_BASE_ADDED = ["run_count", "completed_count", "failed_count"];
 function shownBase(component) {
-  return Array.isArray(component.base_columns) ? component.base_columns : LIST_BASE.map(function (column) { return column[0]; });
+  const all = LIST_BASE.map(function (column) { return column[0]; });
+  if (!Array.isArray(component.base_columns)) return all;
+  if (component.base_columns_rev === 2) return component.base_columns;
+  return all.filter(function (key) {
+    return component.base_columns.indexOf(key) >= 0 || LIST_BASE_ADDED.indexOf(key) >= 0;
+  });
 }
 
 function listColumns(component, data) {
@@ -1896,7 +1902,10 @@ function paintHeaderMenu(pop, card, component, cell) {
         if (action === "unfreeze") delete item.frozen_columns;
         if (action === "width" && item.column_widths) delete item.column_widths[id];
         if (action === "hide" && key) item.columns = (item.columns || []).filter(function (column) { return column !== key; });
-        if (action === "hide" && !key) item.base_columns = shownBase(item).filter(function (column) { return column !== id; });
+        if (action === "hide" && !key) {
+          item.base_columns = shownBase(item).filter(function (column) { return column !== id; });
+          item.base_columns_rev = 2;
+        }
         if (action === "hide" && index <= (item.frozen_columns || 0)) item.frozen_columns -= 1;
       });
       reloadList(card, component);
@@ -2165,9 +2174,15 @@ function sanitize(component) {
     }
     if (Array.isArray(component.base_columns)) {
       const known = LIST_BASE.map(function (column) { return column[0]; });
-      component.base_columns = known.filter(function (key) { return component.base_columns.indexOf(key) >= 0; });
+      component.base_columns = known.filter(function (key) { return shownBase(component).indexOf(key) >= 0; });
+      component.base_columns_rev = 2;
+      if (component.base_columns.length === known.length) {
+        delete component.base_columns;
+        delete component.base_columns_rev;
+      }
     } else {
       delete component.base_columns;
+      delete component.base_columns_rev;
     }
     if (!component.in_range) delete component.in_range;
     if (!component.unreplied_only) delete component.unreplied_only;
@@ -2399,8 +2414,13 @@ async function paintFields() {
           if (key === input.dataset.base) return input.checked;
           return current.indexOf(key) >= 0;
         });
-        if (next.length === LIST_BASE.length) delete draftComponent.base_columns;
-        else draftComponent.base_columns = next;
+        if (next.length === LIST_BASE.length) {
+          delete draftComponent.base_columns;
+          delete draftComponent.base_columns_rev;
+        } else {
+          draftComponent.base_columns = next;
+          draftComponent.base_columns_rev = 2;
+        }
         schedulePreview();
       };
     });

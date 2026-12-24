@@ -1,7 +1,7 @@
 import { randomBytes } from "node:crypto";
 import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { dirname } from "node:path";
-import { validateBoard, BoardError } from "./query.mjs";
+import { migrateListBaseColumns, validateBoard, BoardError } from "./query.mjs";
 
 const RESERVED = new Set(["automation", "conversations"]);
 
@@ -49,11 +49,18 @@ export function builtinBoards() {
 
 export function openBoards(path) {
   const boards = load(path);
+  let migrated = false;
+  for (const board of Object.values(boards)) {
+    for (const component of board.components || []) {
+      if (migrateListBaseColumns(component)) migrated = true;
+    }
+  }
   for (const [id, builtin] of Object.entries(builtinBoards())) {
     if (!boards[id]) boards[id] = builtin;
     boards[id].id = id;
     boards[id].builtin = true;
   }
+  if (migrated) persist(path, boards);
   return {
     list() {
       return Object.values(boards);
