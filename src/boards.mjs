@@ -1,7 +1,7 @@
 import { randomBytes } from "node:crypto";
 import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { dirname } from "node:path";
-import { migrateListBaseColumns, validateBoard, BoardError } from "./query.mjs";
+import { migrateListBaseColumns, migrateListFrozenColumns, validateBoard, BoardError } from "./query.mjs";
 
 const RESERVED = new Set(["automation", "conversations"]);
 
@@ -53,6 +53,7 @@ export function openBoards(path) {
   for (const board of Object.values(boards)) {
     for (const component of board.components || []) {
       if (migrateListBaseColumns(component)) migrated = true;
+      if (migrateListFrozenColumns(component, board.filter)) migrated = true;
     }
   }
   for (const [id, builtin] of Object.entries(builtinBoards())) {

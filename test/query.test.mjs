@@ -165,6 +165,41 @@ test("saved list columns pick up the new run counts once", () => {
   }
 });
 
+test("saved frozen columns stay on the same list columns after the order change", () => {
+  const board = (component, filter = {}) => ({
+    id: "orders",
+    title: "订单",
+    builtin: false,
+    filter: { range: { kind: "relative", preset: "last_7_days" }, timezone: "UTC", ...filter },
+    components: [{
+      id: "list",
+      dataset: "conversations",
+      measure: "orchestration",
+      presentation: "list",
+      ...component,
+    }],
+    layout: [{ component_id: "list", x: 0, y: 0, w: 12, h: 8 }],
+  });
+  assert.equal(validateBoard(board({ frozen_columns: 3 })).components[0].frozen_columns, 3);
+  assert.equal(validateBoard(board({ frozen_columns: 4 })).components[0].frozen_columns, 3);
+  assert.equal(validateBoard(board({ frozen_columns: 5 })).components[0].frozen_columns, 3);
+  assert.equal(validateBoard(board({ source: "crm-delivery", frozen_columns: 3 })).components[0].frozen_columns, 2);
+  assert.equal(validateBoard(board({ frozen_columns: 4, frozen_columns_rev: 1 })).components[0].frozen_columns, 4);
+  const { root } = tempStore();
+  try {
+    const path = join(root, "boards.json");
+    writeFileSync(path, JSON.stringify({ boards: { orders: board({ frozen_columns: 4 }) } }));
+    const first = openBoards(path).get("orders").components[0];
+    assert.equal(first.frozen_columns, 3);
+    assert.equal(first.frozen_columns_rev, 1);
+    first.frozen_columns = 4;
+    writeFileSync(path, JSON.stringify({ boards: { orders: { ...openBoards(path).get("orders"), components: [first] } } }));
+    assert.equal(openBoards(path).get("orders").components[0].frozen_columns, 4);
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
 test("deleting a conversation drops its messages", () => {
   const { store, root } = tempStore();
   try {

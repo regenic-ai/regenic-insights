@@ -1898,8 +1898,14 @@ function paintHeaderMenu(pop, card, component, cell) {
         return;
       }
       editLayout(component, function (item) {
-        if (action === "freeze") item.frozen_columns = index;
-        if (action === "unfreeze") delete item.frozen_columns;
+        if (action === "freeze") {
+          item.frozen_columns = index;
+          item.frozen_columns_rev = 1;
+        }
+        if (action === "unfreeze") {
+          delete item.frozen_columns;
+          delete item.frozen_columns_rev;
+        }
         if (action === "width" && item.column_widths) delete item.column_widths[id];
         if (action === "hide" && key) item.columns = (item.columns || []).filter(function (column) { return column !== key; });
         if (action === "hide" && !key) {
@@ -2214,8 +2220,13 @@ function sanitize(component) {
     if (Object.keys(widths).length) component.column_widths = widths;
     else delete component.column_widths;
     const frozen = Number(component.frozen_columns) || 0;
-    if (frozen > 0) component.frozen_columns = Math.min(LIST_FROZEN_MAX, Math.floor(frozen));
-    else delete component.frozen_columns;
+    if (frozen > 0) {
+      component.frozen_columns = Math.min(LIST_FROZEN_MAX, Math.floor(frozen));
+      component.frozen_columns_rev = 1;
+    } else {
+      delete component.frozen_columns;
+      delete component.frozen_columns_rev;
+    }
     return;
   }
   if (component.measure === LIST_MEASURE) component.measure = "run_count";

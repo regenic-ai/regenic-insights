@@ -44,9 +44,22 @@ export const LIST_BASE_COLUMNS = [
   "last_activity",
   "result",
 ];
+/** Column order before run counts were inserted and the result column moved to the end. */
+export const LIST_BASE_COLUMNS_BEFORE_RUN_COUNTS = [
+  "source",
+  "item_status",
+  "run",
+  "result",
+  "uncached_input_tokens",
+  "cache_read_tokens",
+  "cache_write_tokens",
+  "output_tokens",
+  "last_activity",
+];
 /** Columns added after lists could already save a column whitelist. */
 export const LIST_BASE_COLUMNS_ADDED = ["run_count", "completed_count", "failed_count"];
 export const LIST_BASE_COLUMNS_REV = 2;
+export const LIST_FROZEN_COLUMNS_REV = 1;
 /** Calendar windows in the board's time zone; weeks start on Monday, "this" windows cover the whole week or month. */
 export const ATTRIBUTE_WITHIN = ["today", "yesterday", "this_week", "last_7_days", "this_month", "last_month", "last_30_days"];
 export const LIST_ITEM_STATUSES = ["none", "open", "running", "waiting_human", "done", "failed", "skipped"];

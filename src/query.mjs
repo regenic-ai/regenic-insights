@@ -6,7 +6,9 @@ import {
   FAILED_NOTE,
   LIST_BASE_COLUMNS,
   LIST_BASE_COLUMNS_ADDED,
+  LIST_BASE_COLUMNS_BEFORE_RUN_COUNTS,
   LIST_BASE_COLUMNS_REV,
+  LIST_FROZEN_COLUMNS_REV,
   LIST_ITEM_STATUSES,
   LIST_MEASURE,
   LIST_RUN_STATUSES,
@@ -85,7 +87,7 @@ export function validateBoard(input) {
       ...(filter.channel ? { channel: filter.channel } : {}),
       ...(filter.recipe_id ? { recipe_id: filter.recipe_id } : {}),
     },
-    components: input.components.map(normalizeComponent),
+    components: input.components.map((component) => normalizeComponent(component, filter)),
     layout: input.layout.map((cell) => ({
       component_id: cell.component_id,
       x: cell.x,
@@ -1079,6 +1081,50 @@ export function migrateListBaseColumns(component) {
   return true;
 }
 
+function listColumnIds(baseOrder, shownBase, columns, hideSource) {
+  const shown = new Set(shownBase);
+  const base = baseOrder.filter((key) => shown.has(key) && !(key === "source" && hideSource));
+  const source = base.filter((key) => key === "source");
+  const rest = base.filter((key) => key !== "source");
+  return source.concat((columns || []).map((key) => `attr:${key}`), rest);
+}
+
+/** Keep freeze on the same columns after the list order changed. */
+export function migrateListFrozenColumns(component, filter = {}) {
+  if (component?.presentation !== "list" || !(component.frozen_columns > 0)) return false;
+  if (component.frozen_columns_rev === LIST_FROZEN_COLUMNS_REV) return false;
+  const hideSource = Boolean(component.source || filter.channel);
+  const oldShown = Array.isArray(component.base_columns)
+    ? LIST_BASE_COLUMNS_BEFORE_RUN_COUNTS.filter((key) => component.base_columns.includes(key))
+    : LIST_BASE_COLUMNS_BEFORE_RUN_COUNTS;
+  const newShown = Array.isArray(component.base_columns) ? component.base_columns : LIST_BASE_COLUMNS;
+  const oldIds = listColumnIds(LIST_BASE_COLUMNS_BEFORE_RUN_COUNTS, oldShown, component.columns, hideSource);
+  const newIds = listColumnIds(LIST_BASE_COLUMNS, newShown, component.columns, hideSource);
+  const kept = oldIds.slice(0, component.frozen_columns);
+  let next = 0;
+  for (const id of kept) {
+    const index = newIds.indexOf(id) + 1;
+    if (index > 0 && index <= LIST_FROZEN_MAX) next = Math.max(next, index);
+  }
+  if (next > 0) component.frozen_columns = next;
+  else delete component.frozen_columns;
+  component.frozen_columns_rev = LIST_FROZEN_COLUMNS_REV;
+  return true;
+}
+
+function keptFrozenColumns(component, filter) {
+  if (!(component.frozen_columns > 0)) return {};
+  const next = {
+    ...component,
+    ...(Array.isArray(component.base_columns) ? { base_columns: [...component.base_columns] } : {}),
+  };
+  migrateListBaseColumns(next);
+  migrateListFrozenColumns(next, filter);
+  return next.frozen_columns > 0
+    ? { frozen_columns: next.frozen_columns, frozen_columns_rev: LIST_FROZEN_COLUMNS_REV }
+    : {};
+}
+
 function keptBaseColumns(component) {
   if (!Array.isArray(component.base_columns)) return {};
   const next = { ...component, base_columns: [...component.base_columns] };
@@ -1232,7 +1278,7 @@ function applyAttributeFilters(where, params, filters, timezone = "UTC", now = n
   }
 }
 
-function normalizeComponent(component) {
+function normalizeComponent(component, filter = {}) {
   return {
     id: component.id,
     title: component.title || component.measure,
@@ -1256,7 +1302,7 @@ function normalizeComponent(component) {
           ...(component.unreplied_only ? { unreplied_only: true } : {}),
           ...keptAttributeFilters(component),
           ...keptColumnWidths(component),
-          ...(component.frozen_columns > 0 ? { frozen_columns: component.frozen_columns } : {}),
+          ...keptFrozenColumns(component, filter),
         }
       : {}),
   };
