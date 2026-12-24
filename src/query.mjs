@@ -37,7 +37,7 @@ export class BoardError extends Error {
   }
 }
 
-export function validateBoard(input) {
+export function validateBoard(input, database) {
   if (!input || typeof input.id !== "string" || !input.id.trim()) throw new BoardError("仪表盘缺少 id");
   if (typeof input.title !== "string" || !input.title.trim()) throw new BoardError("仪表盘缺少标题");
   if (!Array.isArray(input.components) || !Array.isArray(input.layout)) throw new BoardError("仪表盘缺少组件或布局");
@@ -87,7 +87,7 @@ export function validateBoard(input) {
       ...(filter.channel ? { channel: filter.channel } : {}),
       ...(filter.recipe_id ? { recipe_id: filter.recipe_id } : {}),
     },
-    components: input.components.map((component) => normalizeComponent(component, filter)),
+    components: input.components.map((component) => normalizeComponent(component, filter, database)),
     layout: input.layout.map((cell) => ({
       component_id: cell.component_id,
       x: cell.x,
@@ -102,7 +102,7 @@ export function queryBoard(database, board, now = new Date()) {
   const views = board.list_views && typeof board.list_views === "object" && !Array.isArray(board.list_views)
     ? board.list_views
     : {};
-  const valid = validateBoard(board);
+  const valid = validateBoard(board, database);
   const range = resolveRange(valid.filter, now);
   return {
     from: range.from,
@@ -116,7 +116,7 @@ export function queryBoard(database, board, now = new Date()) {
 }
 
 export function queryDetail(database, board, body, now = new Date()) {
-  const valid = validateBoard(board);
+  const valid = validateBoard(board, database);
   const component = valid.components.find((item) => item.id === body.component_id);
   if (!component) throw new BoardError("组件不存在", 404);
   const records = locate(database, component, valid.filter, body.key, body.series_key, now);
@@ -161,7 +161,7 @@ export function recipeSummary(database, recipeId, timezone, now = new Date()) {
 }
 
 export function queryList(database, board, body, now = new Date()) {
-  const valid = validateBoard(board);
+  const valid = validateBoard(board, database);
   const component = valid.components.find((item) => item.id === body.component_id);
   if (!component) throw new BoardError("组件不存在", 404);
   if (component.presentation !== "list") throw new BoardError("这个组件不是分页列表");
@@ -1089,17 +1089,28 @@ function listColumnIds(baseOrder, shownBase, columns, hideSource) {
   return source.concat((columns || []).map((key) => `attr:${key}`), rest);
 }
 
+/** Attribute columns only occupy a place when the list is actually showing them. */
+function shownAttributeColumns(component, filter, database) {
+  const source = listSource(component, filter);
+  if (!source) return [];
+  const saved = component.columns || [];
+  if (!database) return saved;
+  const present = new Set(attributeFields(database, source).map((field) => field.key));
+  return saved.filter((key) => present.has(key));
+}
+
 /** Keep freeze on the same columns after the list order changed. */
-export function migrateListFrozenColumns(component, filter = {}) {
+export function migrateListFrozenColumns(component, filter = {}, database) {
   if (component?.presentation !== "list" || !(component.frozen_columns > 0)) return false;
   if (component.frozen_columns_rev === LIST_FROZEN_COLUMNS_REV) return false;
   const hideSource = Boolean(component.source || filter.channel);
+  const columns = shownAttributeColumns(component, filter, database);
   const oldShown = Array.isArray(component.base_columns)
     ? LIST_BASE_COLUMNS_BEFORE_RUN_COUNTS.filter((key) => component.base_columns.includes(key))
     : LIST_BASE_COLUMNS_BEFORE_RUN_COUNTS;
   const newShown = Array.isArray(component.base_columns) ? component.base_columns : LIST_BASE_COLUMNS;
-  const oldIds = listColumnIds(LIST_BASE_COLUMNS_BEFORE_RUN_COUNTS, oldShown, component.columns, hideSource);
-  const newIds = listColumnIds(LIST_BASE_COLUMNS, newShown, component.columns, hideSource);
+  const oldIds = listColumnIds(LIST_BASE_COLUMNS_BEFORE_RUN_COUNTS, oldShown, columns, hideSource);
+  const newIds = listColumnIds(LIST_BASE_COLUMNS, newShown, columns, hideSource);
   const kept = oldIds.slice(0, component.frozen_columns);
   let next = 0;
   for (const id of kept) {
@@ -1112,14 +1123,14 @@ export function migrateListFrozenColumns(component, filter = {}) {
   return true;
 }
 
-function keptFrozenColumns(component, filter) {
+function keptFrozenColumns(component, filter, database) {
   if (!(component.frozen_columns > 0)) return {};
   const next = {
     ...component,
     ...(Array.isArray(component.base_columns) ? { base_columns: [...component.base_columns] } : {}),
   };
   migrateListBaseColumns(next);
-  migrateListFrozenColumns(next, filter);
+  migrateListFrozenColumns(next, filter, database);
   return next.frozen_columns > 0
     ? { frozen_columns: next.frozen_columns, frozen_columns_rev: LIST_FROZEN_COLUMNS_REV }
     : {};
@@ -1278,7 +1289,7 @@ function applyAttributeFilters(where, params, filters, timezone = "UTC", now = n
   }
 }
 
-function normalizeComponent(component, filter = {}) {
+function normalizeComponent(component, filter = {}, database) {
   return {
     id: component.id,
     title: component.title || component.measure,
@@ -1302,7 +1313,7 @@ function normalizeComponent(component, filter = {}) {
           ...(component.unreplied_only ? { unreplied_only: true } : {}),
           ...keptAttributeFilters(component),
           ...keptColumnWidths(component),
-          ...keptFrozenColumns(component, filter),
+          ...keptFrozenColumns(component, filter, database),
         }
       : {}),
   };

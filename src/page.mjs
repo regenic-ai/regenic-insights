@@ -1900,7 +1900,7 @@ function paintHeaderMenu(pop, card, component, cell) {
       editLayout(component, function (item) {
         if (action === "freeze") {
           item.frozen_columns = index;
-          item.frozen_columns_rev = 1;
+          item.frozen_columns_rev = 2;
         }
         if (action === "unfreeze") {
           delete item.frozen_columns;
@@ -2222,7 +2222,7 @@ function sanitize(component) {
     const frozen = Number(component.frozen_columns) || 0;
     if (frozen > 0) {
       component.frozen_columns = Math.min(LIST_FROZEN_MAX, Math.floor(frozen));
-      component.frozen_columns_rev = 1;
+      component.frozen_columns_rev = 2;
     } else {
       delete component.frozen_columns;
       delete component.frozen_columns_rev;

@@ -184,17 +184,58 @@ test("saved frozen columns stay on the same list columns after the order change"
   assert.equal(validateBoard(board({ frozen_columns: 4 })).components[0].frozen_columns, 3);
   assert.equal(validateBoard(board({ frozen_columns: 5 })).components[0].frozen_columns, 3);
   assert.equal(validateBoard(board({ source: "crm-delivery", frozen_columns: 3 })).components[0].frozen_columns, 2);
-  assert.equal(validateBoard(board({ frozen_columns: 4, frozen_columns_rev: 1 })).components[0].frozen_columns, 4);
+  assert.equal(validateBoard(board({ frozen_columns: 4, frozen_columns_rev: 2 })).components[0].frozen_columns, 4);
   const { root } = tempStore();
   try {
     const path = join(root, "boards.json");
     writeFileSync(path, JSON.stringify({ boards: { orders: board({ frozen_columns: 4 }) } }));
     const first = openBoards(path).get("orders").components[0];
     assert.equal(first.frozen_columns, 3);
-    assert.equal(first.frozen_columns_rev, 1);
+    assert.equal(first.frozen_columns_rev, 2);
     first.frozen_columns = 4;
     writeFileSync(path, JSON.stringify({ boards: { orders: { ...openBoards(path).get("orders"), components: [first] } } }));
     assert.equal(openBoards(path).get("orders").components[0].frozen_columns, 4);
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test("frozen column migration ignores attribute columns the list is not showing", () => {
+  const board = (component, filter = {}) => ({
+    id: "orders",
+    title: "订单",
+    builtin: false,
+    filter: { range: { kind: "relative", preset: "last_7_days" }, timezone: "UTC", ...filter },
+    components: [{
+      id: "list",
+      dataset: "conversations",
+      measure: "orchestration",
+      presentation: "list",
+      ...component,
+    }],
+    layout: [{ component_id: "list", x: 0, y: 0, w: 12, h: 8 }],
+  });
+  assert.equal(validateBoard(board({ columns: ["stage"], frozen_columns: 4 })).components[0].frozen_columns, 3);
+  assert.equal(validateBoard(board({ source: "shop", columns: ["stage"], frozen_columns: 3 }, { channel: "other" })).components[0].frozen_columns, 2);
+  const { store, root } = tempStore();
+  try {
+    store.apply({
+      seq: "1",
+      kind: "conversation",
+      op: "upsert",
+      record_id: "shop:1",
+      at: "2026-12-01T00:00:00.000Z",
+      record: { display_name: "店铺会话", source: "shop", last_activity_at: "2026-12-01T00:00:00.000Z", attributes: { stage: "OPEN" } },
+    });
+    assert.equal(validateBoard(board({ source: "shop", columns: ["stage"], frozen_columns: 4 }), store.database).components[0].frozen_columns, 3);
+    assert.equal(validateBoard(board({ source: "shop", columns: ["gone"], frozen_columns: 4 }), store.database).components[0].frozen_columns, 2);
+    const path = join(root, "boards.json");
+    writeFileSync(path, JSON.stringify({
+      boards: { orders: board({ columns: ["stage"], frozen_columns: 4, frozen_columns_rev: 1 }) },
+    }));
+    const opened = openBoards(path, store.database).get("orders").components[0];
+    assert.equal(opened.frozen_columns, 3);
+    assert.equal(opened.frozen_columns_rev, 2);
   } finally {
     rmSync(root, { recursive: true, force: true });
   }

@@ -47,13 +47,13 @@ export function builtinBoards() {
   };
 }
 
-export function openBoards(path) {
+export function openBoards(path, database) {
   const boards = load(path);
   let migrated = false;
   for (const board of Object.values(boards)) {
     for (const component of board.components || []) {
       if (migrateListBaseColumns(component)) migrated = true;
-      if (migrateListFrozenColumns(component, board.filter)) migrated = true;
+      if (migrateListFrozenColumns(component, board.filter, database)) migrated = true;
     }
   }
   for (const [id, builtin] of Object.entries(builtinBoards())) {
@@ -70,7 +70,7 @@ export function openBoards(path) {
       return boards[id] ? structuredClone(boards[id]) : null;
     },
     save(input) {
-      const board = validateBoard(input);
+      const board = validateBoard(input, database);
       if (RESERVED.has(board.id)) {
         board.builtin = true;
       } else if (board.builtin) {
@@ -88,7 +88,7 @@ export function openBoards(path) {
         id: `board_${randomBytes(8).toString("hex")}`,
         title: `${source.title} 副本`,
         builtin: false,
-      });
+      }, database);
       boards[next.id] = next;
       persist(path, boards);
       return structuredClone(next);
