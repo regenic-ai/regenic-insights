@@ -1,10 +1,12 @@
 import { randomBytes } from "node:crypto";
 import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { dirname } from "node:path";
+import { LIST_BASE_COLUMNS, LIST_BASE_COLUMNS_REV } from "./catalog.mjs";
 import { migrateListBaseColumns, migrateListFrozenColumns, validateBoard, BoardError } from "./query.mjs";
 
-const RESERVED = new Set(["automation", "conversations"]);
+const RESERVED = new Set(["automation", "conversations", "rules"]);
 
+/** In tab order. */
 export function builtinBoards() {
   return {
     automation: board("automation", "自动化效果", true, [
@@ -44,6 +46,32 @@ export function builtinBoards() {
       ["by_source", 6, 2, 6, 4],
       ["orchestration", 0, 6, 12, 8],
     ]),
+    rules: board("rules", "规则执行观测", true, [
+      ["runs", "运行次数", "work_runs", "run_count", "number"],
+      ["completed", "成功次数", "work_runs", "completed_count", "number"],
+      ["failed", "失败次数", "work_runs", "failed_count", "number"],
+      ["rate", "失败率", "work_runs", "failure_rate", "number"],
+      ["by_recipe", "按链路", "work_runs", "run_count", "table", {
+        split: "recipe_id",
+        measures: ["completed_count", "failed_count", "uncached_input_tokens", "cache_read_tokens", "output_tokens", "token_cost"],
+      }],
+      ["daily_cost", "每日估算金额", "work_runs", "token_cost", "bar", { grain: "day" }],
+      ["daily_runs", "每日运行", "work_runs", "run_count", "bar", { grain: "day", measures: ["completed_count", "failed_count"] }],
+      ["orchestration", "会话编排列表", "conversations", "orchestration", "list", {
+        sort: "failed_count",
+        base_columns: LIST_BASE_COLUMNS.filter((key) => key !== "cache_write_tokens"),
+        base_columns_rev: LIST_BASE_COLUMNS_REV,
+      }],
+    ], [
+      ["runs", 0, 0, 3, 2],
+      ["completed", 3, 0, 3, 2],
+      ["failed", 6, 0, 3, 2],
+      ["rate", 9, 0, 3, 2],
+      ["by_recipe", 0, 2, 12, 3],
+      ["daily_cost", 0, 5, 6, 5],
+      ["daily_runs", 6, 5, 6, 5],
+      ["orchestration", 0, 10, 12, 8],
+    ]),
   };
 }
 
@@ -74,7 +102,8 @@ export function openBoards(path, database, ready = true) {
       if (migrate()) persist(path, boards);
     },
     list() {
-      return Object.values(boards);
+      const own = Object.values(boards).filter((board) => !RESERVED.has(board.id));
+      return [...RESERVED].map((id) => boards[id]).concat(own);
     },
     get(id) {
       return boards[id] ? structuredClone(boards[id]) : null;

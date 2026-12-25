@@ -3,8 +3,7 @@ import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
-import { openBoards } from "../src/boards.mjs";
-import { builtinBoards } from "../src/boards.mjs";
+import { builtinBoards, openBoards } from "../src/boards.mjs";
 import { attributeFields, attributeValues, BoardError, nearestRank, queryBoard, queryDetail, queryList, recipeOptions, recipeSummary, resolveRange, validateBoard } from "../src/query.mjs";
 import { pageHtml } from "../src/page.mjs";
 import { openPrices } from "../src/prices.mjs";
@@ -1105,6 +1104,34 @@ test("a summary table mixes counts, tokens and an estimated cost", () => {
     const chart = (measures) => ({ ...board, components: [{ ...board.components[0], presentation: "bar", measures }, board.components[1]] });
     assert.throws(() => validateBoard(chart(["output_tokens"])), BoardError);
     assert.throws(() => validateBoard(chart(["token_cost"])), BoardError);
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test("rule execution is the third built-in board, including for boards saved before it existed", () => {
+  const { store, root } = tempStore();
+  try {
+    const path = join(root, "boards.json");
+    const { automation, conversations } = builtinBoards();
+    const own = { ...automation, id: "board_own", title: "我的", builtin: false };
+    writeFileSync(path, JSON.stringify({ boards: { board_own: own, automation: { ...automation, title: "改过名" }, conversations } }));
+    const boards = openBoards(path, store.database);
+    assert.deepEqual(boards.list().map((board) => [board.id, board.title, board.builtin]), [
+      ["automation", "改过名", true],
+      ["conversations", "会话响应", true],
+      ["rules", "规则执行观测", true],
+      ["board_own", "我的", false],
+    ]);
+    assert.throws(() => boards.remove("rules"), BoardError);
+    const rules = boards.get("rules");
+    boards.save({ ...rules, title: "改名" });
+    assert.equal(openBoards(path, store.database).list()[2].title, "改名");
+    assert.equal(boards.reset("rules").title, "规则执行观测");
+    for (const board of Object.values(builtinBoards())) {
+      assert.deepEqual(validateBoard(board, store.database).components, board.components);
+    }
+    assert.equal(queryBoard(store.database, rules, now).components.length, 8);
   } finally {
     rmSync(root, { recursive: true, force: true });
   }
