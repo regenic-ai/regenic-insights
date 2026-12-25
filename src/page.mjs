@@ -121,7 +121,9 @@ export function pageHtml() {
   .note { display: flex; gap: 5px; align-items: flex-start; margin: 8px 0 0; color: var(--muted); font-size: 11.5px; line-height: 1.4; }
   .note svg { width: 13px; height: 13px; margin-top: 1px; }
   .head:has(.tip) h3 { flex: 0 1 auto; }
-  .head .tip { display: grid; place-items: center; flex: none; color: var(--muted); cursor: help; }
+  .head .tip { display: grid; place-items: center; flex: none; width: 22px; height: 22px; margin-left: -6px; border-radius: 6px; color: var(--muted); cursor: help; }
+  .head .tip:hover, .head .tip:focus-visible { background: var(--hover); color: var(--ink-2); }
+  .tipbox { position: fixed; z-index: 11; max-width: 260px; padding: 8px 11px; border: 1px solid var(--line); border-radius: 8px; background: var(--raise); box-shadow: var(--shadow-lg); color: var(--ink-2); font-size: 12px; line-height: 1.55; pointer-events: none; }
   .head .tip svg { width: 13px; height: 13px; }
   .head .tip + .tools { margin-left: auto; }
   .resize { position: absolute; right: 3px; bottom: 3px; width: 16px; height: 16px; cursor: nwse-resize; opacity: 0; }
@@ -1072,7 +1074,7 @@ function cardHtml(component, data, withTools) {
   const heading = component.presentation === "list" ? listHeading(component) : (component.title || labelOf(component.measure));
   const filterRow = component.presentation === "list" && withTools ? attributeFilterBar(component) : "";
   const compact = component.presentation === "number";
-  const tip = compact && data.note ? '<span class="tip" role="img" aria-label="' + esc(data.note) + '" title="' + esc(data.note) + '">' + ICON.info + "</span>" : "";
+  const tip = compact && data.note ? '<span class="tip" tabindex="0" role="img" aria-label="' + esc(data.note) + '">' + ICON.info + "</span>" : "";
   return '<header class="head"><h3>' + esc(heading) + "</h3>" + tip + list + tools + "</header>" + filterRow +
     '<div class="body">' + chartHtml(component, namedSplit(component, data)) + "</div>" +
     (data.note && !compact ? '<p class="note">' + ICON.info + "<span>" + esc(data.note) + "</span></p>" : "") +
@@ -2688,6 +2690,29 @@ document.addEventListener("pointerdown", function (event) {
 document.addEventListener("keydown", function (event) {
   if (event.key === "Escape" && document.querySelector(".apop")) closeFilterPopovers();
 });
+/** Native title tooltips wait about a second, so notes draw their own box at once. */
+const tipBox = document.createElement("div");
+tipBox.className = "tipbox";
+tipBox.hidden = true;
+document.body.appendChild(tipBox);
+function showTip(event) {
+  const tip = event.target.closest ? event.target.closest(".tip") : null;
+  tipBox.hidden = !tip;
+  if (!tip) return;
+  tipBox.textContent = tip.getAttribute("aria-label");
+  tipBox.style.left = "0px";
+  const rect = tip.getBoundingClientRect();
+  const below = rect.bottom + 6;
+  tipBox.style.left = Math.max(8, Math.min(rect.left - 8, window.innerWidth - tipBox.offsetWidth - 8)) + "px";
+  tipBox.style.top = (below + tipBox.offsetHeight > window.innerHeight - 8 ? rect.top - tipBox.offsetHeight - 6 : below) + "px";
+}
+function hideTip() { tipBox.hidden = true; }
+document.addEventListener("pointerover", showTip);
+document.addEventListener("focusin", showTip);
+document.addEventListener("focusout", hideTip);
+document.addEventListener("pointerdown", hideTip);
+document.addEventListener("scroll", hideTip, true);
+document.documentElement.addEventListener("pointerleave", hideTip);
 $("#new-board").onclick = async function () {
   const id = "board_" + Date.now().toString(16);
   const created = await api("/api/boards/" + encodeURIComponent(id), "PUT", {
