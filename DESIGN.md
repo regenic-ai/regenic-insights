@@ -419,7 +419,7 @@ interface Board {
 | GET | `/` | 查看、编辑仪表盘和下钻都在这一页 |
 | GET | `/api/catalog` | 数据集、指标、维度、呈现，以及哪些组合合法、哪些指标尚未可用 |
 | GET | `/api/boards` | 内置仪表盘和自建仪表盘 |
-| PUT | `/api/boards/:id` | 新建或整块替换。校验第 7.3、7.4 节，不合法则拒绝，不写入半份。`automation` 与 `conversations` 只能替换内容，不能改 id，也不能被新建接口占用 |
+| PUT | `/api/boards/:id` | 新建或整块替换。校验第 7.3、7.4 节，不合法则拒绝，不写入半份。`automation`、`conversations` 与 `rules` 只能替换内容，不能改 id，也不能被新建接口占用 |
 | POST | `/api/boards/:id/copy` | 复制成一块新仪表盘，新 id，`builtin` 为假 |
 | DELETE | `/api/boards/:id` | 删除自建仪表盘。内置仪表盘拒绝删除 |
 | POST | `/api/boards/:id/reset` | 把内置仪表盘恢复成第 7.5 节。自建仪表盘拒绝 |
