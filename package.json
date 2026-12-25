@@ -1,6 +1,6 @@
 {
   "name": "@regenicapi/regenic-insights",
-  "version": "0.1.4",
+  "version": "0.1.5",
   "description": "按连接器、规则和 Agent 统计同步量、运行结果和耗时。",
   "keywords": [
     "regenic-plugin",
@@ -44,8 +44,8 @@
     ],
     "changelog": "CHANGELOG.md",
     "releaseSummaries": {
-      "en": "Lists show success counts and period totals. Summary tables can compare related metrics, and recipe rows can show token use and estimated cost.",
-      "zh": "列表显示成功次数和所选时间合计。汇总表可对比同类指标，链路表可显示 token 消耗和估算金额。"
+      "en": "Adds a built-in rule execution dashboard with run results, token use and estimated cost by recipe, daily trends, and conversations.",
+      "zh": "新增内置仪表盘「规则执行观测」，集中查看运行结果、各链路的 token 消耗和估算金额、每日趋势和会话列表。"
     },
     "legacyIds": [
       "bioby.insights"
