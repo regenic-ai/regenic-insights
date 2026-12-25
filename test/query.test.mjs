@@ -5,7 +5,7 @@ import { join } from "node:path";
 import { test } from "node:test";
 import { openBoards } from "../src/boards.mjs";
 import { builtinBoards } from "../src/boards.mjs";
-import { attributeFields, attributeValues, BoardError, queryBoard, queryDetail, queryList, recipeOptions, recipeSummary, validateBoard } from "../src/query.mjs";
+import { attributeFields, attributeValues, BoardError, nearestRank, queryBoard, queryDetail, queryList, recipeOptions, recipeSummary, resolveRange, validateBoard } from "../src/query.mjs";
 import { openStore } from "../src/store.mjs";
 
 const now = new Date("2026-12-03T12:00:00.000Z");
@@ -896,6 +896,56 @@ function automationDraft() {
     },
   };
 }
+
+test("days start at midnight in the board time zone", () => {
+  const today = (timezone, at) => {
+    const range = resolveRange({ range: { kind: "relative", preset: "today" }, timezone }, new Date(at));
+    return [range.from, range.to];
+  };
+  assert.deepEqual(today("Asia/Shanghai", "2026-12-03T12:00:00.000Z"), ["2026-12-02T16:00:00.000Z", "2026-12-03T16:00:00.000Z"]);
+  // 01:00 in Shanghai is still the previous day in UTC.
+  assert.deepEqual(today("Asia/Shanghai", "2026-12-02T17:00:00.000Z"), ["2026-12-02T16:00:00.000Z", "2026-12-03T16:00:00.000Z"]);
+  assert.deepEqual(today("America/New_York", "2026-12-03T12:00:00.000Z"), ["2026-12-03T05:00:00.000Z", "2026-12-04T05:00:00.000Z"]);
+  assert.deepEqual(today("Asia/Kolkata", "2026-12-03T12:00:00.000Z"), ["2026-12-02T18:30:00.000Z", "2026-12-03T18:30:00.000Z"]);
+  // Daylight saving starts: this day has 23 hours.
+  assert.deepEqual(today("America/New_York", "2026-03-08T12:00:00.000Z"), ["2026-03-08T05:00:00.000Z", "2026-03-09T04:00:00.000Z"]);
+  // Clocks jump from 00:00 to 01:00 here, so the day starts at 01:00.
+  assert.deepEqual(today("Africa/Cairo", "2026-04-24T12:00:00.000Z"), ["2026-04-23T22:00:00.000Z", "2026-04-24T21:00:00.000Z"]);
+});
+
+test("runs before 8 am in Shanghai count on their own day", () => {
+  const { store, root } = tempStore();
+  try {
+    store.apply(run("late", "completed", "2026-12-02T15:59:59.000Z", "1"));
+    store.apply(run("midnight", "completed", "2026-12-02T16:00:00.000Z", "2"));
+    store.apply(run("morning", "failed", "2026-12-02T23:00:00.000Z", "3"));
+    const board = {
+      id: "zone",
+      title: "时区",
+      builtin: false,
+      filter: { range: { kind: "relative", preset: "last_7_days" }, timezone: "Asia/Shanghai" },
+      components: [{ id: "daily", title: "每日", dataset: "work_runs", measure: "run_count", presentation: "bar", grain: "day" }],
+      layout: [{ component_id: "daily", x: 0, y: 0, w: 12, h: 4 }],
+    };
+    const buckets = component(queryBoard(store.database, board, now), "daily").buckets;
+    assert.equal(buckets.length, 7);
+    assert.deepEqual(buckets.slice(-2).map((bucket) => [bucket.key, bucket.value]), [["2026-12-02", 1], ["2026-12-03", 2]]);
+    assert.equal(queryDetail(store.database, board, { component_id: "daily", key: "2026-12-03" }, now).total, 2);
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test("percentiles round the nearest rank up", () => {
+  const upTo = (count) => Array.from({ length: count }, (_, index) => index + 1);
+  assert.equal(nearestRank([], 90), null);
+  assert.equal(nearestRank(upTo(1), 90), 1);
+  assert.equal(nearestRank(upTo(6), 90), 6);
+  assert.equal(nearestRank(upTo(10), 90), 9);
+  assert.equal(nearestRank(upTo(11), 90), 10);
+  assert.equal(nearestRank(upTo(5), 50), 3);
+  assert.equal(nearestRank(upTo(6), 50), 3);
+});
 
 test("summary tables compare measures that share one scale", () => {
   const { store, root } = tempStore();

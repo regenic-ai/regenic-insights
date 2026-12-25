@@ -1360,7 +1360,7 @@ function overlaps(left, right) {
 export function nearestRank(values, percentile) {
   if (values.length === 0) return null;
   const sorted = [...values].sort((left, right) => left - right);
-  const rank = Math.max(1, Math.round((percentile / 100) * sorted.length));
+  const rank = Math.max(1, Math.ceil((percentile * sorted.length) / 100));
   return sorted[Math.min(sorted.length, rank) - 1];
 }
 
@@ -1371,18 +1371,30 @@ function zonedParts(date, timeZone) {
     year: "numeric",
     month: "2-digit",
     day: "2-digit",
+    hour: "2-digit",
+    minute: "2-digit",
+    second: "2-digit",
   }).formatToParts(date);
   return Object.fromEntries(parts.map((part) => [part.type, part.value]));
 }
 
+/** The UTC instant at which this calendar day starts in the time zone. */
 function utcFromZoned(year, month, day, timeZone) {
-  let utc = Date.UTC(year, month - 1, day);
-  for (let attempt = 0; attempt < 3; attempt += 1) {
+  const midnight = Date.UTC(year, month - 1, day);
+  let utc = midnight;
+  let previous = midnight;
+  for (let attempt = 0; attempt < 4; attempt += 1) {
     const parts = zonedParts(new Date(utc), timeZone);
-    const wall = Date.UTC(Number(parts.year), Number(parts.month) - 1, Number(parts.day));
-    utc += Date.UTC(year, month - 1, day) - wall;
+    const wall = Date.UTC(
+      Number(parts.year), Number(parts.month) - 1, Number(parts.day),
+      Number(parts.hour), Number(parts.minute), Number(parts.second),
+    );
+    if (wall === midnight) return new Date(utc).toISOString();
+    previous = utc;
+    utc += midnight - wall;
   }
-  return new Date(utc).toISOString();
+  // Clocks jumped over midnight: the day starts at the later of the two candidates.
+  return new Date(Math.max(utc, previous)).toISOString();
 }
 
 function addDays(year, month, day, delta) {
