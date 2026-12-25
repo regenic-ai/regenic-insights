@@ -370,6 +370,19 @@ export function pageHtml() {
   .detail-list .lbl { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
   .detail-list time { color: var(--muted); font-size: 12px; font-variant-numeric: tabular-nums; }
 
+  #prices { width: min(520px, 94vw); }
+  .price-intro { margin: 0 0 16px; color: var(--muted); font-size: 12px; line-height: 1.6; }
+  .price-row { padding: 14px 0; border-top: 1px solid var(--line); }
+  .price-name { display: flex; align-items: center; gap: 8px; margin-bottom: 10px; font-weight: 600; }
+  .price-name span { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .price-name button { flex: none; color: var(--accent); font-size: 12px; font-weight: 400; }
+  .price-cells { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 8px; }
+  .price-cells label { display: flex; flex-direction: column; gap: 5px; color: var(--muted); font-size: 12px; }
+  .price-cells .text { color: var(--ink); font-variant-numeric: tabular-nums; }
+  .price-cells .text::placeholder { color: var(--muted); }
+  .price-cells .text.wrong { border-color: var(--bad); }
+  .price-error { min-width: 0; color: var(--bad); font-size: 12px; }
+  .price-link { margin-top: 10px; color: var(--accent); font-size: 12px; }
   .toast { position: fixed; left: 50%; bottom: 24px; transform: translate(-50%, 20px); display: flex; align-items: center; gap: 14px; padding: 10px 14px 10px 16px; border-radius: 10px; background: #1f2329; color: #fff; box-shadow: var(--shadow-lg); opacity: 0; pointer-events: none; transition: all .18s; z-index: 12; }
   .toast.on { opacity: 1; transform: translate(-50%, 0); pointer-events: auto; }
   .toast button { color: #8fb1ff; font-weight: 600; }
@@ -403,9 +416,10 @@ export function pageHtml() {
   <div class="panel-body">
     <div class="section"><div class="label">图表类型</div><div class="types" id="types"></div></div>
     <div class="section" id="f-measure">
-      <div class="label">指标<span class="hint" id="d-measure-hint">同一类才能一起选</span></div>
+      <div class="label">指标<span class="hint" id="d-measure-hint"></span></div>
       <select class="select" id="d-measure"></select>
       <div class="checks" id="d-measures"></div>
+      <button class="price-link" id="d-prices" type="button">填写 token 单价</button>
     </div>
     <div class="section" id="f-lsource"><label for="d-lsource">渠道</label><select class="select" id="d-lsource"></select></div>
     <div class="section" id="f-lfields"><div class="label">显示的列<span class="hint">会话名称始终显示</span></div><div class="checks" id="d-lfields"></div></div>
@@ -440,6 +454,20 @@ export function pageHtml() {
   <div class="panel-head"><h2 id="sheet-title">明细</h2><button class="close" data-close type="button"></button></div>
   <div class="panel-body"><div class="detail-list" id="sheet-body"></div></div>
 </aside>
+<aside class="panel" id="prices">
+  <div class="panel-head"><h2>token 单价</h2><button class="close" data-close-prices type="button" title="关闭"></button></div>
+  <div class="panel-body">
+    <p class="price-intro">按每百万 token 填写，用来估算金额。单价改动后，所选时间内的历史运行也按新单价计算。缓存写可以不填。</p>
+    <div class="section"><div class="label">币种</div><div class="seg" id="p-currency"><button type="button" data-v="CNY">人民币 ¥</button><button type="button" data-v="USD">美元 $</button></div></div>
+    <div id="p-rows"></div>
+  </div>
+  <div class="panel-foot">
+    <span class="price-error" id="p-error"></span>
+    <div class="grow"></div>
+    <button class="btn plain" data-close-prices type="button">取消</button>
+    <button class="btn primary" id="p-save" type="button">保存</button>
+  </div>
+</aside>
 <div class="toast" id="toast"><span id="toast-text"></span><button id="toast-action" type="button"></button></div>
 
 <script>
@@ -466,6 +494,7 @@ const ICON = {
   pin: '<svg viewBox="0 0 24 24"><path d="M9 4h6M10 4v6l-3 4h10l-3-4V4M12 14v6"/></svg>',
   hide: '<svg viewBox="0 0 24 24"><path d="M3 12s3.5-6 9-6c1.6 0 3 .5 4.2 1.2M21 12s-3.5 6-9 6c-1.6 0-3-.5-4.2-1.2M4 20L20 4"/></svg>',
   width: '<svg viewBox="0 0 24 24"><path d="M4 12h16M7.5 8.5L4 12l3.5 3.5M16.5 8.5L20 12l-3.5 3.5"/></svg>',
+  price: '<svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><path d="M8.5 7.5l3.5 5 3.5-5M12 12.5V17M9 13h6M9 15.5h6"/></svg>',
   prev: '<svg viewBox="0 0 24 24"><path d="M14.5 6l-6 6 6 6"/></svg>',
   next: '<svg viewBox="0 0 24 24"><path d="M9.5 6l6 6-6 6"/></svg>'
 };
@@ -477,6 +506,8 @@ let SOURCE_NAMES = {};
 let FIELD_NAMES = {};
 let SOURCE_COUNTS = {};
 let RECIPES = [];
+let PRICES = { currency: "CNY", recipes: {} };
+const PRICE_FIELDS = [["uncached_input_tokens", "未缓存输入", true], ["cache_read_tokens", "缓存读", true], ["cache_write_tokens", "缓存写", false], ["output_tokens", "输出", true]];
 const ITEM_FILTERS = [["none", "未编排"], ["open", "待处理"], ["running", "进行中"], ["waiting_human", "等人工"], ["done", "已完成"], ["failed", "失败"], ["skipped", "已跳过"]];
 const RUN_FILTERS = [["none", "没有运行"], ["running", "运行中"], ["waiting_human", "等人工"], ["completed", "成功"], ["failed", "失败"], ["cancelled", "已取消"]];
 const listOffsets = {};
@@ -489,12 +520,13 @@ const WITHIN = [["today", "今天"], ["yesterday", "昨天"], ["this_week", "本
 const MEASURES = [
   ["run_count", "运行次数", "work_runs", true],
   ["completed_count", "成功次数", "work_runs", true],
+  ["failed_count", "已失败次数", "work_runs", true],
   ["failure_rate", "失败率", "work_runs", false],
   ["uncached_input_tokens", "未缓存输入", "work_runs", false],
   ["cache_read_tokens", "缓存读", "work_runs", false],
   ["cache_write_tokens", "缓存写", "work_runs", false],
   ["output_tokens", "输出 token", "work_runs", false],
-  ["failed_count", "已失败次数", "work_runs", true],
+  ["token_cost", "估算金额", "work_runs", false],
   ["first_response_median", "首次响应中位数", "conversations", false],
   ["first_response_p90", "首次响应 P90", "conversations", false],
   ["unanswered_count", "没有回复的会话", "conversations", true],
@@ -614,7 +646,8 @@ function orderFields(source, fields) {
   });
 }
 async function loadNames() {
-  const results = await Promise.all([api("/api/sources"), api("/api/recipes")]);
+  const results = await Promise.all([api("/api/sources"), api("/api/recipes"), api("/api/prices")]);
+  if (results[2] && results[2].recipes) PRICES = results[2];
   const list = Array.isArray(results[0]) ? results[0] : [];
   const sourceNames = {};
   const fieldNames = {};
@@ -673,6 +706,18 @@ function datasetOf(measure) { const row = meta(measure); return row ? row[2] : "
 function scaleOf(measure) {
   return SCALES.filter(function (group) { return group.indexOf(measure) >= 0; })[0] || [measure];
 }
+/** Table columns have their own scales, so a table may mix any measures of one dataset. */
+function comparableWith(component) {
+  if (component.presentation !== "table") return scaleOf(component.measure);
+  if (component.measure === "unreplied_count") return [component.measure];
+  const dataset = datasetOf(component.measure);
+  return MEASURES.filter(function (row) { return row[2] === dataset && row[0] !== "unreplied_count"; }).map(function (row) { return row[0]; });
+}
+function money(value) {
+  const sign = PRICES.currency === "USD" ? "$" : "¥";
+  if (value > 0 && value < 0.01) return "<" + sign + "0.01";
+  return sign + Number(value).toLocaleString("zh-CN", { minimumFractionDigits: 2, maximumFractionDigits: 2 });
+}
 function seriesName(line) { return meta(line.key) ? labelOf(line.key) : (line.label || line.key); }
 function seriesMeasure(component, line) { return meta(line.key) ? line.key : component.measure; }
 function additive(measure) { const row = meta(measure); return row ? row[3] : false; }
@@ -684,6 +729,7 @@ function esc(value) { return String(value == null ? "" : value).replace(/[&<>"']
 function fmt(measure, value, style, unit) {
   if (style === "empty" || value == null) return "—";
   if (measure === "failure_rate") return (Math.round(value * 1000) / 10) + "%";
+  if (measure === "token_cost") return money(value);
   if (String(measure).indexOf("response") >= 0) {
     const seconds = Math.round(value / 1000);
     if (seconds < 90) return seconds + " 秒";
@@ -1269,7 +1315,7 @@ function tableHtml(component, rows) {
     }))));
   });
   const cols = "22px minmax(0, 1fr) " + widths.map(function (width) { return width + "px"; }).join(" ");
-  const least = "min-width:" + widths.reduce(function (sum, width) { return sum + width + 10; }, 128) + "px";
+  const least = "min-width:" + widths.reduce(function (sum, width) { return sum + width + 10; }, measures.length > 4 ? 218 : 128) + "px";
   const heads = measures.map(function (measure) { return '<span class="val">' + esc(labelOf(measure)) + "</span>"; }).join("");
   return '<div class="table"><div class="thead" style="grid-template-columns:' + cols + ";" + least + '"><span>#</span><span>' + esc(component.list_records ? "记录" : dimLabel(component.dataset, component.split)) + "</span>" + heads + '</div><div class="tbody" style="' + least + '">' +
     rows.map(function (row, index) {
@@ -2109,8 +2155,88 @@ function closePanels() {
   $("#scrim").classList.remove("on");
   $("#drawer").classList.remove("on");
   $("#sheet").classList.remove("on");
+  $("#prices").classList.remove("on");
 }
 $("#scrim").onclick = closePanels;
+
+/** The price panel may open on top of the component drawer; closing it goes back there. */
+function closePrices() {
+  $("#prices").classList.remove("on");
+  if (!$("#drawer").classList.contains("on")) $("#scrim").classList.remove("on");
+}
+async function openPrices() {
+  const results = await Promise.all([api("/api/recipes"), api("/api/prices")]);
+  if (Array.isArray(results[0])) RECIPES = results[0];
+  if (results[1].error) return toast(results[1].error);
+  PRICES = results[1];
+  const known = RECIPES.map(function (recipe) { return recipe.recipe_id; });
+  const rows = RECIPES.filter(function (recipe) { return recipe.runs > 0 || PRICES.recipes[recipe.recipe_id]; })
+    .sort(function (left, right) { return right.runs - left.runs; })
+    .concat(Object.keys(PRICES.recipes).filter(function (id) { return known.indexOf(id) < 0; }).map(function (id) { return { recipe_id: id, name: id }; }));
+  let currency = PRICES.currency;
+  const paintCurrency = function () {
+    document.querySelectorAll("#p-currency button").forEach(function (button) {
+      button.classList.toggle("on", button.dataset.v === currency);
+      button.onclick = function () { currency = button.dataset.v; paintCurrency(); };
+    });
+  };
+  paintCurrency();
+  $("#p-error").textContent = "";
+  $("#p-rows").innerHTML = rows.length ? rows.map(function (recipe) {
+    const price = PRICES.recipes[recipe.recipe_id] || {};
+    return '<div class="price-row" data-recipe="' + esc(recipe.recipe_id) + '"><div class="price-name"><span title="' + esc(recipe.name) + '">' + esc(recipe.name) + "</span>" +
+      (rows.length > 1 ? '<button type="button" data-copy-price>用到全部链路</button>' : "") + '</div><div class="price-cells">' +
+      PRICE_FIELDS.map(function (field) {
+        return "<label>" + field[1] + '<input class="text" type="text" inputmode="decimal" autocomplete="off" data-price="' + field[0] + '" placeholder="' + (field[2] ? "未填" : "可不填") + '" value="' + (price[field[0]] == null ? "" : price[field[0]]) + '"></label>';
+      }).join("") + "</div></div>";
+  }).join("") : blank("还没有链路运行过");
+  $("#p-rows").querySelectorAll("input").forEach(function (input) {
+    input.oninput = function () { input.classList.remove("wrong"); $("#p-error").textContent = ""; };
+  });
+  $("#p-rows").querySelectorAll("[data-copy-price]").forEach(function (button) {
+    button.onclick = function () {
+      const from = button.closest(".price-row");
+      PRICE_FIELDS.forEach(function (field) {
+        const value = from.querySelector('[data-price="' + field[0] + '"]').value;
+        $("#p-rows").querySelectorAll('[data-price="' + field[0] + '"]').forEach(function (input) { input.value = value; input.classList.remove("wrong"); });
+      });
+      $("#p-error").textContent = "";
+    };
+  });
+  $("#p-save").onclick = async function () {
+    const recipes = {};
+    let problem = "";
+    $("#p-rows").querySelectorAll(".price-row").forEach(function (row) {
+      const price = {};
+      const inputs = PRICE_FIELDS.map(function (field) { return { field: field, input: row.querySelector('[data-price="' + field[0] + '"]') }; });
+      const used = inputs.some(function (item) { return item.input.value.trim() !== ""; });
+      inputs.forEach(function (item) {
+        const text = item.input.value.trim();
+        const value = Number(text);
+        const wrong = text === "" ? used && item.field[2] : !(isFinite(value) && value >= 0 && value <= 1000000);
+        item.input.classList.toggle("wrong", wrong);
+        if (wrong) problem = problem || (text === "" ? "标红的单价还没有填" : "标红的单价不是有效数字");
+        else if (text !== "") price[item.field[0]] = value;
+      });
+      if (used) recipes[row.dataset.recipe] = price;
+    });
+    $("#p-error").textContent = problem;
+    if (problem) return;
+    const saved = await api("/api/prices", "PUT", { currency: currency, recipes: recipes });
+    if (saved.error) { $("#p-error").textContent = saved.error; return; }
+    PRICES = saved;
+    closePrices();
+    if ($("#drawer").classList.contains("on")) schedulePreview();
+    query();
+    toast("单价已保存");
+  };
+  openPanel("#prices");
+}
+document.querySelectorAll("[data-close-prices]").forEach(function (button) {
+  if (!button.textContent) button.innerHTML = ICON.close;
+  button.onclick = closePrices;
+});
+$("#d-prices").onclick = openPrices;
 
 function openDrawer(component) {
   creating = !component;
@@ -2148,6 +2274,8 @@ function paintDrawer() {
   $("#d-measure").hidden = multi;
   $("#d-measures").hidden = !multi;
   $("#d-measure-hint").hidden = !multi;
+  $("#d-measure-hint").textContent = type === "table" ? "可以多选，每个指标一列" : "同一类才能一起选";
+  $("#d-prices").hidden = chosenMeasures().indexOf("token_cost") < 0;
   if (multi) paintMeasureChecks(groups);
   else {
     $("#d-measure").innerHTML = Object.keys(groups).map(function (dataset) {
@@ -2270,13 +2398,13 @@ function sanitize(component) {
   delete component.unreplied_only; delete component.item_statuses; delete component.run_statuses; delete component.attribute_filters; delete component.sort_dir;
   delete component.column_widths; delete component.frozen_columns;
   if (component.presentation === "bar" || component.presentation === "line" || (component.presentation === "table" && !component.list_records)) {
-    const allowed = scaleOf(component.measure);
+    const allowed = comparableWith(component);
     const seen = {};
     component.measures = (component.measures || []).filter(function (key) {
       if (allowed.indexOf(key) < 0 || key === component.measure || seen[key]) return false;
       seen[key] = true;
       return true;
-    }).slice(0, 3);
+    }).slice(0, component.presentation === "table" ? allowed.length : 3);
     if (!component.measures.length) delete component.measures;
     if (component.presentation === "line" && component.measures) delete component.split;
   } else {
@@ -2325,7 +2453,8 @@ function schedulePreview() {
   }, 200);
 }
 function compareTitle(component) {
-  return [component.measure].concat(component.measures || []).map(labelOf).join(" · ");
+  const names = [component.measure].concat(component.measures || []).map(labelOf);
+  return names.length > 4 ? names.slice(0, 3).join(" · ") + " 等 " + names.length + " 项" : names.join(" · ");
 }
 function chosenMeasures() {
   return [draftComponent.measure].concat(draftComponent.measures || []);
@@ -2345,7 +2474,7 @@ function paintMeasureChecks(groups) {
       const key = input.dataset.measure;
       const current = chosenMeasures();
       let next;
-      if (input.checked && scaleOf(draftComponent.measure).indexOf(key) < 0) next = [key];
+      if (input.checked && comparableWith(draftComponent).indexOf(key) < 0) next = [key];
       else next = MEASURES.map(function (row) { return row[0]; }).filter(function (measure) {
         if (measure === key) return input.checked;
         return current.indexOf(measure) >= 0;
@@ -2628,7 +2757,8 @@ function closeMenu() {
 function paintMenu() {
   const items = [
     '<button type="button" data-m="rename">' + ICON.rename + "重命名</button>",
-    '<button type="button" data-m="copy">' + ICON.copy + "复制仪表盘</button>"
+    '<button type="button" data-m="copy">' + ICON.copy + "复制仪表盘</button>",
+    '<button type="button" data-m="prices">' + ICON.price + "token 单价</button>"
   ];
   if (current.builtin) items.push('<button type="button" data-m="reset">' + ICON.reset + "恢复默认布局</button>");
   else items.push('<div class="sep"></div><button type="button" class="danger' + (deleteArmed ? " armed" : "") + '" data-m="delete">' + ICON.trash + (deleteArmed ? "再点一次确认删除" : "删除仪表盘") + "</button>");
@@ -2641,6 +2771,7 @@ async function menuAction(action) {
   if (action === "rename") return startRename(current.id);
   if (action === "delete" && !deleteArmed) { deleteArmed = true; paintMenu(); return; }
   closeMenu();
+  if (action === "prices") return openPrices();
   if (action === "copy") {
     const copied = await api("/api/boards/" + encodeURIComponent(current.id) + "/copy", "POST");
     if (copied.error) return toast(copied.error);

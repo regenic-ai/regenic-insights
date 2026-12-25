@@ -1,7 +1,7 @@
 export const DATASETS = ["work_runs", "conversations", "messages"];
 
 export const MEASURES = {
-  work_runs: ["run_count", "completed_count", "failure_rate", "failed_count", "uncached_input_tokens", "cache_read_tokens", "cache_write_tokens", "output_tokens"],
+  work_runs: ["run_count", "completed_count", "failure_rate", "failed_count", "uncached_input_tokens", "cache_read_tokens", "cache_write_tokens", "output_tokens", "token_cost"],
   conversations: ["first_response_median", "first_response_p90", "unanswered_count", "unreplied_count"],
   messages: ["inbound_count"],
 };
@@ -71,6 +71,13 @@ export const SCALES = [
   ["uncached_input_tokens", "cache_read_tokens", "cache_write_tokens", "output_tokens"],
   ["first_response_median", "first_response_p90"],
 ];
+
+/** Every column of a summary table has its own scale, so any measures of one dataset may share a table. */
+export function tableMeasures(dataset, measure) {
+  // Unreplied conversations ignore the time range, so they count a different set of records.
+  if (measure === "unreplied_count") return [measure];
+  return (MEASURES[dataset] ?? [measure]).filter((item) => item !== "unreplied_count");
+}
 
 export const ADDITIVE = new Set([
   "run_count",

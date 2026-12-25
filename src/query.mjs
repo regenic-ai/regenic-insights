@@ -16,6 +16,7 @@ import {
   LIST_SORTS_DESC,
   MEASURES,
   SCALES,
+  tableMeasures,
 } from "./catalog.mjs";
 
 const LIST_PAGE = 20;
@@ -27,6 +28,8 @@ const LIST_FROZEN_MAX = 5;
 const DATE_VALUE = /^\d{4}-\d{2}-\d{2}$/;
 const DATETIME_VALUE = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d+)?Z$/;
 const NUMBER_VALUE = /^-?(?:0|[1-9]\d*)(?:\.\d+)?$/;
+
+const TOKEN_FIELDS = ["uncached_input_tokens", "cache_read_tokens", "cache_write_tokens", "output_tokens"];
 
 const TERMINAL = new Set(["completed", "failed", "cancelled"]);
 
@@ -98,7 +101,7 @@ export function validateBoard(input, database) {
   };
 }
 
-export function queryBoard(database, board, now = new Date()) {
+export function queryBoard(database, board, now = new Date(), prices) {
   const views = board.list_views && typeof board.list_views === "object" && !Array.isArray(board.list_views)
     ? board.list_views
     : {};
@@ -110,16 +113,16 @@ export function queryBoard(database, board, now = new Date()) {
     timezone: range.timezone,
     components: valid.components.map((component) => ({
       id: component.id,
-      result: queryComponent(database, component, valid.filter, now, views[component.id]),
+      result: queryComponent(database, component, valid.filter, now, views[component.id], prices),
     })),
   };
 }
 
-export function queryDetail(database, board, body, now = new Date()) {
+export function queryDetail(database, board, body, now = new Date(), prices) {
   const valid = validateBoard(board, database);
   const component = valid.components.find((item) => item.id === body.component_id);
   if (!component) throw new BoardError("组件不存在", 404);
-  const records = locate(database, component, valid.filter, body.key, body.series_key, now);
+  const records = locate(database, component, valid.filter, body.key, body.series_key, now, prices);
   const offset = Math.max(0, Number(body.offset) || 0);
   const limit = Math.min(100, Math.max(1, Number(body.limit) || 50));
   const items = records.map((row) => toDetail(row, component.dataset));
@@ -452,12 +455,12 @@ function listRow(row) {
   };
 }
 
-function queryComponent(database, component, filter, now, listView) {
+function queryComponent(database, component, filter, now, listView, prices) {
   if (component.presentation === "list") {
     const view = listView && typeof listView === "object" ? listView : {};
     return listPage(database, component, filter, now, view.offset, columnFilters(view.filters));
   }
-  const selected = selectCohort(database, component, filter, now);
+  const selected = selectCohort(database, component, filter, now, prices);
   const note = selected.notes.join(" ");
   if (component.presentation === "number") {
     const measured = measureValue(component.measure, selected.rows);
@@ -472,7 +475,7 @@ function queryComponent(database, component, filter, now, listView) {
       note: note || undefined,
       rows: ordered.map((row) => ({
         ...toDetail(row, component.dataset),
-        value: component.measure.startsWith("first_response") ? row.first_response_ms : 1,
+        value: recordValue(component.measure, row),
       })),
     };
   }
@@ -551,9 +554,9 @@ function queryComponent(database, component, filter, now, listView) {
   return { presentation: component.presentation, style: "value", note: note || undefined, buckets };
 }
 
-function locate(database, component, filter, key, seriesKey, now) {
+function locate(database, component, filter, key, seriesKey, now, prices) {
   if (component.presentation === "list") return [];
-  const selected = selectCohort(database, component, filter, now);
+  const selected = selectCohort(database, component, filter, now, prices);
   const measures = chartMeasures(component);
   const measure = measures.includes(seriesKey) ? seriesKey : component.measure;
   if (component.presentation === "number") return measureValue(component.measure, selected.rows).records;
@@ -576,6 +579,17 @@ function locate(database, component, filter, key, seriesKey, now) {
   return group ? measureValue(measure, group.records).records : [];
 }
 
+function recordValue(measure, row) {
+  if (measure.startsWith("first_response")) return row.first_response_ms;
+  if (measure === "token_cost") return row.token_cost;
+  return TOKEN_FIELDS.includes(measure) ? row[measure] : 1;
+}
+
+/** Measures this component may show next to its main one. */
+function comparableMeasures(component) {
+  return component.presentation === "table" ? tableMeasures(component.dataset, component.measure) : scaleOf(component.measure);
+}
+
 function scaleOf(measure) {
   return SCALES.find((group) => group.includes(measure)) ?? [measure];
 }
@@ -584,7 +598,7 @@ function chartMeasures(component) {
   const comparable = component.presentation === "bar" || component.presentation === "line"
     || (component.presentation === "table" && !component.list_records);
   if (!comparable) return [component.measure];
-  const allowed = scaleOf(component.measure);
+  const allowed = comparableMeasures(component);
   const measures = [component.measure];
   for (const measure of component.measures ?? []) {
     if (allowed.includes(measure) && !measures.includes(measure)) measures.push(measure);
@@ -636,7 +650,7 @@ function groupLimit(component) {
   return component.presentation === "table" ? 20 : 8;
 }
 
-function selectCohort(database, component, filter, now) {
+function selectCohort(database, component, filter, now, prices) {
   const range = resolveRange(filter, now);
   const notes = [];
   if (chartMeasures(component).includes("failed_count")) notes.push(FAILED_NOTE);
@@ -656,7 +670,27 @@ function selectCohort(database, component, filter, now) {
     if (component.measure === "unreplied_count" && row.is_unreplied !== 1) return false;
     return true;
   });
+  if (chartMeasures(component).includes("token_cost")) notes.push(priceRows(rows, prices));
   return { rows, range, notes };
+}
+
+/** Puts an estimated cost on each run and says how much of the data it covers. */
+function priceRows(rows, prices) {
+  let unpriced = 0;
+  for (const row of rows) {
+    row.token_cost = null;
+    const reported = TOKEN_FIELDS.filter((field) => Number.isInteger(row[field]) && row[field] >= 0);
+    if (reported.length === 0) continue;
+    const price = prices?.recipes?.[row.recipe_id];
+    // A run is left out rather than undercounted when one of its token kinds has no price.
+    if (!price || reported.some((field) => row[field] > 0 && price[field] == null)) {
+      unpriced += 1;
+      continue;
+    }
+    row.token_cost = reported.reduce((sum, field) => sum + row[field] * (price[field] ?? 0), 0) / 1_000_000;
+  }
+  const note = "估算金额按每条链路填写的 token 单价计算，不是账单。";
+  return unpriced > 0 ? `${note}有 ${unpriced} 次运行缺少单价，没有计入。` : note;
 }
 
 /** Narrows in SQL; selectCohort still applies the same tests to what comes back. */
@@ -722,6 +756,11 @@ function measureValue(measure, rows) {
     || measure === "cache_write_tokens"
     || measure === "output_tokens"
   ) return sumTokens(rows, measure);
+  if (measure === "token_cost") {
+    const priced = rows.filter((row) => row.token_cost != null);
+    if (!priced.length) return { value: null, style: "empty", records: [] };
+    return { value: priced.reduce((sum, row) => sum + row.token_cost, 0), style: "value", records: priced };
+  }
   if (measure === "completed_count") return counted(rows.filter((row) => row.status === "completed"));
   if (measure === "failed_count") return counted(rows.filter((row) => row.status === "failed"));
   if (measure === "unanswered_count") {
@@ -996,16 +1035,16 @@ function checkMeasures(component) {
     if (component.measures.length > 0) throw new BoardError("只有柱状图、折线图和汇总表可以对比多个指标");
     return;
   }
-  const allowed = scaleOf(component.measure);
+  const allowed = comparableMeasures(component);
   const seen = new Set();
   for (const measure of component.measures) {
     if (measure === component.measure) continue;
     if (typeof measure !== "string" || !allowed.includes(measure) || seen.has(measure)) {
-      throw new BoardError("对比的指标不在同一类");
+      throw new BoardError(component.presentation === "table" ? "这个指标不能放进同一张表" : "对比的指标不在同一类");
     }
     seen.add(measure);
   }
-  if (seen.size > 3) throw new BoardError("最多对比 4 个指标");
+  if (component.presentation !== "table" && seen.size > 3) throw new BoardError("一张图最多对比 4 个指标");
   if (component.presentation === "line" && component.split && seen.size > 0) {
     throw new BoardError("对比多个指标时折线不能再拆分");
   }

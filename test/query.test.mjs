@@ -7,6 +7,7 @@ import { openBoards } from "../src/boards.mjs";
 import { builtinBoards } from "../src/boards.mjs";
 import { attributeFields, attributeValues, BoardError, nearestRank, queryBoard, queryDetail, queryList, recipeOptions, recipeSummary, resolveRange, validateBoard } from "../src/query.mjs";
 import { pageHtml } from "../src/page.mjs";
+import { openPrices } from "../src/prices.mjs";
 import { openStore } from "../src/store.mjs";
 
 const now = new Date("2026-12-03T12:00:00.000Z");
@@ -1060,12 +1061,72 @@ test("summary tables compare measures that share one scale", () => {
     assert.deepEqual(validateBoard(board).components[0].measures, ["completed_count", "failed_count"]);
     assert.throws(() => validateBoard({
       ...board,
-      components: [{ ...board.components[0], measures: ["failure_rate"] }],
+      components: [{ ...board.components[0], measures: ["inbound_count"] }],
     }), BoardError);
     assert.throws(() => validateBoard({
       ...board,
       components: [{ ...board.components[0], list_records: true, split: undefined }],
     }), BoardError);
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test("a summary table mixes counts, tokens and an estimated cost", () => {
+  const { store, root } = tempStore();
+  try {
+    const tokens = (record, values) => ({ ...record, record: { ...record.record, ...values } });
+    store.apply(tokens(run("r1", "completed", "2026-12-02T01:00:00.000Z", "1"), { uncached_input_tokens: 1_000_000, cache_read_tokens: 2_000_000, output_tokens: 500_000 }));
+    store.apply(run("r2", "cancelled", "2026-12-02T02:00:00.000Z", "2"));
+    store.apply(tokens(run("r3", "failed", "2026-12-02T03:00:00.000Z", "3", "recipe-2"), { uncached_input_tokens: 1_000_000, output_tokens: 0 }));
+    store.apply(tokens(run("r4", "completed", "2026-12-02T04:00:00.000Z", "4"), { uncached_input_tokens: 1_000_000, cache_write_tokens: 10, output_tokens: 0 }));
+    const board = {
+      id: "cost",
+      title: "花费",
+      builtin: false,
+      filter: { range: { kind: "relative", preset: "last_7_days" }, timezone: "UTC" },
+      components: [
+        { id: "table", title: "链路", dataset: "work_runs", measure: "run_count", measures: ["failed_count", "uncached_input_tokens", "cache_read_tokens", "cache_write_tokens", "output_tokens", "token_cost"], presentation: "table", split: "recipe_id" },
+        { id: "total", title: "金额", dataset: "work_runs", measure: "token_cost", presentation: "number" },
+      ],
+      layout: [{ component_id: "table", x: 0, y: 0, w: 12, h: 4 }, { component_id: "total", x: 0, y: 4, w: 6, h: 2 }],
+    };
+    const prices = { currency: "CNY", recipes: { "recipe-1": { uncached_input_tokens: 2, cache_read_tokens: 0.5, output_tokens: 8 } } };
+    const result = queryBoard(store.database, board, now, prices);
+    assert.deepEqual(
+      component(result, "table").rows.map((row) => [row.key, ...row.series.map((entry) => entry.value)]),
+      [["recipe-1", 3, 0, 2_000_000, 2_000_000, 10, 500_000, 7], ["recipe-2", 1, 1, 1_000_000, null, null, 0, null]],
+    );
+    // r1 costs 2 + 1 + 4. r3 has no price and r4 wrote cache without a price for it, so neither is counted.
+    assert.equal(component(result, "total").value, 7);
+    assert.match(component(result, "total").note, /有 2 次运行缺少单价，没有计入/);
+    assert.equal(queryDetail(store.database, board, { component_id: "table", key: "recipe-1", series_key: "token_cost" }, now, prices).total, 1);
+    assert.equal(component(queryBoard(store.database, board, now), "total").value, null);
+    const chart = (measures) => ({ ...board, components: [{ ...board.components[0], presentation: "bar", measures }, board.components[1]] });
+    assert.throws(() => validateBoard(chart(["output_tokens"])), BoardError);
+    assert.throws(() => validateBoard(chart(["token_cost"])), BoardError);
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test("prices are checked, saved and read back", () => {
+  const root = mkdtempSync(join(tmpdir(), "insights-"));
+  try {
+    const path = join(root, "prices.json");
+    const prices = openPrices(path);
+    assert.deepEqual(prices.get(), { currency: "CNY", recipes: {} });
+    const full = { uncached_input_tokens: 2, cache_read_tokens: 0, output_tokens: 8 };
+    const saved = prices.save({ currency: "USD", recipes: { a: full, b: {} } });
+    assert.deepEqual(saved, { currency: "USD", recipes: { a: full } });
+    assert.deepEqual(openPrices(path).get(), saved);
+    for (const recipes of [{ a: { ...full, output_tokens: -1 } }, { a: { ...full, output_tokens: "8" } }, { a: { output_tokens: 8 } }]) {
+      assert.throws(() => prices.save({ currency: "USD", recipes }), BoardError);
+    }
+    assert.throws(() => prices.save({ currency: "EUR", recipes: {} }), BoardError);
+    assert.deepEqual(prices.get(), saved);
+    writeFileSync(path, "{broken");
+    assert.deepEqual(openPrices(path).get(), { currency: "CNY", recipes: {} });
   } finally {
     rmSync(root, { recursive: true, force: true });
   }

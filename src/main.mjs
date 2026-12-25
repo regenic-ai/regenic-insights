@@ -4,6 +4,7 @@ import { join } from "node:path";
 import { catalog } from "./catalog.mjs";
 import { openBoards } from "./boards.mjs";
 import { attributeFields, attributeValues, BoardError, queryBoard, queryDetail, queryList, recipeOptions, recipeSummary } from "./query.mjs";
+import { openPrices } from "./prices.mjs";
 import { openStore } from "./store.mjs";
 import { pageHtml } from "./page.mjs";
 
@@ -14,6 +15,7 @@ const dataDir = process.env.REGENIC_EXTENSION_DATA_DIR ?? ".";
 const port = Number(process.env.PORT ?? "0");
 const store = openStore(join(dataDir, "insights.sqlite"));
 const boards = openBoards(join(dataDir, "boards.json"), store.database, Boolean(store.meta("epoch")));
+const prices = openPrices(join(dataDir, "prices.json"));
 const state = {
   rebuilding: !store.meta("epoch"),
   progress: "正在重建",
@@ -87,7 +89,7 @@ const server = createServer(async (request, response) => {
         send(response, 404, { error: "仪表盘不存在" });
         return;
       }
-      send(response, 200, cached("board", board, () => queryBoard(store.database, board)));
+      send(response, 200, cached("board", [board, prices.get()], () => queryBoard(store.database, board, new Date(), prices.get())));
       return;
     }
     if (request.method === "POST" && url.pathname === "/api/detail") {
@@ -101,7 +103,7 @@ const server = createServer(async (request, response) => {
         send(response, 404, { error: "仪表盘不存在" });
         return;
       }
-      send(response, 200, queryDetail(store.database, board, body));
+      send(response, 200, queryDetail(store.database, board, body, new Date(), prices.get()));
       return;
     }
     if (request.method === "POST" && url.pathname === "/api/list") {
@@ -149,6 +151,14 @@ const server = createServer(async (request, response) => {
     }
     if (request.method === "GET" && url.pathname === "/api/recipes") {
       send(response, 200, recipeOptions(store.database));
+      return;
+    }
+    if (url.pathname === "/api/prices" && request.method === "GET") {
+      send(response, 200, prices.get());
+      return;
+    }
+    if (url.pathname === "/api/prices" && request.method === "PUT") {
+      send(response, 200, prices.save(JSON.parse(await readBody(request))));
       return;
     }
     if (request.method === "GET" && url.pathname === "/summary/recipe") {
