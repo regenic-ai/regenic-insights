@@ -195,7 +195,7 @@ function listPage(database, component, filter, now, offset, filters = {}) {
     ${query.from}
     ORDER BY ${query.order}
     LIMIT ? OFFSET ?
-  `).all(...query.selectParams, ...query.params, size, start);
+  `).all(...query.selectParams, ...query.params, ...query.orderParams, size, start);
   return {
     presentation: "list",
     style: total === 0 ? "zero" : "value",
@@ -356,7 +356,7 @@ function listQuery(component, filter, now, filters, database) {
       ${where.length ? `WHERE ${where.join(" AND ")}` : ""}
     `,
     params,
-    order: listOrder(database, source, component),
+    ...listOrder(database, source, component, filter, now),
   };
 }
 
@@ -366,32 +366,35 @@ export function sortDirection(component) {
 }
 
 /** Rows without a value sort last in either direction; ties fall back to newest activity. */
-function listOrder(database, source, component) {
+function listOrder(database, source, component, filter, now) {
   const sort = component.sort || "last_activity";
   const dir = sortDirection(component) === "asc" ? "ASC" : "DESC";
   const byActivity = "c.last_activity_at DESC, c.thread_id";
   const last = (expression) => `(${expression}) IS NULL, ${expression} ${dir}, ${byActivity}`;
   const rank = (column, known) => `CASE COALESCE(${column}, 'none') ${known.map((status, index) => `WHEN ${sqlText(status)} THEN ${index}`).join(" ")} ELSE ${known.length} END`;
-  if (sort === "last_activity") return dir === "DESC" ? byActivity : `c.last_activity_at IS NULL, c.last_activity_at ASC, c.thread_id`;
-  if (sort === "last_run") return last("r.created_at");
-  if (sort === "title") return last("lower(COALESCE(NULLIF(c.display_name, ''), c.thread_id))");
-  if (sort === "source") return last("c.source");
-  if (sort === "item_status") return `${rank("i.status", LIST_ITEM_STATUSES)} ${dir}, ${byActivity}`;
-  if (["run_count", "completed_count", "failed_count", "uncached_input_tokens", "cache_read_tokens", "cache_write_tokens", "output_tokens"].includes(sort)) {
-    return last(sort);
+  const done = (order, orderParams = []) => ({ order, orderParams });
+  if (sort === "last_activity") return done(dir === "DESC" ? byActivity : `c.last_activity_at IS NULL, c.last_activity_at ASC, c.thread_id`);
+  if (sort === "last_run") return done(last("r.created_at"));
+  if (sort === "title") return done(last("lower(COALESCE(NULLIF(c.display_name, ''), c.thread_id))"));
+  if (sort === "source") return done(last("c.source"));
+  if (sort === "item_status") return done(`${rank("i.status", LIST_ITEM_STATUSES)} ${dir}, ${byActivity}`);
+  if (["run_count", "completed_count", "failed_count"].includes(sort)) return done(last(sort));
+  if (["uncached_input_tokens", "cache_read_tokens", "cache_write_tokens", "output_tokens"].includes(sort)) {
+    const scoped = listRunScope(filter, resolveRange(filter, now));
+    return done(last(scoped.token(sort)), scoped.params(2));
   }
   const key = sort.startsWith("attr:") ? sort.slice(5) : "";
-  if (!source || !ATTRIBUTE_KEY.test(key)) return byActivity;
+  if (!source || !ATTRIBUTE_KEY.test(key)) return done(byActivity);
   const value = `json_extract(c.attributes_json, '$.${key}')`;
   const field = declaredFields(database, source).find((item) => item?.key === key) ?? {};
   if (field.type === "number") {
-    return last(`CASE WHEN ${numericShape(value)} THEN CAST(${value} AS REAL) END`);
+    return done(last(`CASE WHEN ${numericShape(value)} THEN CAST(${value} AS REAL) END`));
   }
   if (field.type === "date") {
-    return last(`CASE WHEN ${value} GLOB '[0-9][0-9][0-9][0-9]-[0-9][0-9]-[0-9][0-9]' THEN ${value} END`);
+    return done(last(`CASE WHEN ${value} GLOB '[0-9][0-9][0-9][0-9]-[0-9][0-9]-[0-9][0-9]' THEN ${value} END`));
   }
   if (field.type === "datetime") {
-    return last(`CASE WHEN ${value} GLOB '[0-9][0-9][0-9][0-9]-[0-9][0-9]-[0-9][0-9]T[0-9][0-9]:[0-9][0-9]:[0-9][0-9]*Z' THEN substr(${value}, 1, 19) END`);
+    return done(last(`CASE WHEN ${value} GLOB '[0-9][0-9][0-9][0-9]-[0-9][0-9]-[0-9][0-9]T[0-9][0-9]:[0-9][0-9]:[0-9][0-9]*Z' THEN substr(${value}, 1, 19) END`));
   }
   if (field.type === "enum" && Array.isArray(field.options) && field.options.length) {
     const cases = field.options.flatMap((option, index) => {
@@ -400,9 +403,9 @@ function listOrder(database, source, component) {
       return names.map((name) => `WHEN ${sqlText(name)} THEN ${index}`);
     });
     const position = `CASE ${value} ${cases.join(" ")} ELSE ${field.options.length} END`;
-    return `(${value}) IS NULL, ${position} ${dir}, ${value} ${dir}, ${byActivity}`;
+    return done(`(${value}) IS NULL, ${position} ${dir}, ${value} ${dir}, ${byActivity}`);
   }
-  return last(`lower(${value})`);
+  return done(last(`lower(${value})`));
 }
 
 function sqlText(value) {

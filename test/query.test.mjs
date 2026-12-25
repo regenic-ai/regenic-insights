@@ -241,6 +241,43 @@ test("frozen column migration ignores attribute columns the list is not showing"
   }
 });
 
+test("list token sorts follow the period totals shown in the cells", () => {
+  const { store, root } = tempStore();
+  try {
+    const put = (seq, kind, id, at, record) => store.apply({ seq, kind, op: "upsert", record_id: id, at, record });
+    put("1", "conversation", "crm:a", "2026-12-02T03:00:00.000Z", { display_name: "A", source: "crm", last_activity_at: "2026-12-02T03:00:00.000Z" });
+    put("2", "work_item", "ia", "2026-12-02T03:00:00.000Z", { thread_id: "crm:a", recipe_id: "recipe-1", status: "done", created_at: "2026-12-01T01:00:00.000Z", updated_at: "2026-12-02T03:00:00.000Z" });
+    put("3", "work_run", "a1", "2026-12-01T01:00:00.000Z", { work_item_id: "ia", recipe_id: "recipe-1", status: "completed", created_at: "2026-12-01T01:00:00.000Z", updated_at: "2026-12-01T01:00:00.000Z", output_tokens: 100 });
+    put("4", "work_run", "a2", "2026-12-02T03:00:00.000Z", { work_item_id: "ia", recipe_id: "recipe-1", status: "completed", created_at: "2026-12-02T03:00:00.000Z", updated_at: "2026-12-02T03:00:00.000Z" });
+    put("5", "conversation", "crm:b", "2026-12-02T04:00:00.000Z", { display_name: "B", source: "crm", last_activity_at: "2026-12-02T04:00:00.000Z" });
+    put("6", "work_item", "ib", "2026-12-02T04:00:00.000Z", { thread_id: "crm:b", recipe_id: "recipe-1", status: "done", created_at: "2026-12-02T04:00:00.000Z", updated_at: "2026-12-02T04:00:00.000Z" });
+    put("7", "work_run", "b1", "2026-12-02T04:00:00.000Z", { work_item_id: "ib", recipe_id: "recipe-1", status: "completed", created_at: "2026-12-02T04:00:00.000Z", updated_at: "2026-12-02T04:00:00.000Z", output_tokens: 10 });
+    put("8", "conversation", "crm:c", "2026-12-02T05:00:00.000Z", { display_name: "C", source: "crm", last_activity_at: "2026-12-02T05:00:00.000Z" });
+    put("9", "work_item", "ic", "2026-12-02T05:00:00.000Z", { thread_id: "crm:c", recipe_id: "recipe-1", status: "done", created_at: "2026-12-02T05:00:00.000Z", updated_at: "2026-12-02T05:00:00.000Z" });
+    put("10", "work_run", "c1", "2026-12-02T05:00:00.000Z", { work_item_id: "ic", recipe_id: "recipe-1", status: "completed", created_at: "2026-12-02T05:00:00.000Z", updated_at: "2026-12-02T05:00:00.000Z" });
+    const board = (sortDir) => ({
+      id: "orders",
+      title: "订单",
+      builtin: false,
+      filter: { range: { kind: "relative", preset: "last_7_days" }, timezone: "UTC" },
+      components: [{
+        id: "list",
+        dataset: "conversations",
+        measure: "orchestration",
+        presentation: "list",
+        sort: "output_tokens",
+        ...(sortDir ? { sort_dir: sortDir } : {}),
+      }],
+      layout: [{ component_id: "list", x: 0, y: 0, w: 12, h: 8 }],
+    });
+    const names = (sortDir) => queryList(store.database, board(sortDir), { component_id: "list" }, now).rows.map((row) => row.label);
+    assert.deepEqual(names(), ["A", "B", "C"]);
+    assert.deepEqual(names("asc"), ["B", "A", "C"]);
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
 test("deleting a conversation drops its messages", () => {
   const { store, root } = tempStore();
   try {
