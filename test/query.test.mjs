@@ -1101,6 +1101,10 @@ test("a summary table mixes counts, tokens and an estimated cost", () => {
     assert.match(component(result, "total").note, /有 2 次运行缺少单价，没有计入/);
     assert.equal(queryDetail(store.database, board, { component_id: "table", key: "recipe-1", series_key: "token_cost" }, now, prices).total, 1);
     assert.equal(component(queryBoard(store.database, board, now), "total").value, null);
+    // The default covers recipe-2 (3 per million) and leaves recipe-1 on its own price, so r4 still has no cache-write price.
+    const withDefault = queryBoard(store.database, board, now, { ...prices, default: { uncached_input_tokens: 3, cache_read_tokens: 0, cache_write_tokens: 1, output_tokens: 0 } });
+    assert.equal(component(withDefault, "total").value, 10);
+    assert.match(component(withDefault, "total").note, /有 1 次运行缺少单价/);
     const chart = (measures) => ({ ...board, components: [{ ...board.components[0], presentation: "bar", measures }, board.components[1]] });
     assert.throws(() => validateBoard(chart(["output_tokens"])), BoardError);
     assert.throws(() => validateBoard(chart(["token_cost"])), BoardError);
@@ -1151,6 +1155,11 @@ test("prices are checked, saved and read back", () => {
       assert.throws(() => prices.save({ currency: "USD", recipes }), BoardError);
     }
     assert.throws(() => prices.save({ currency: "EUR", recipes: {} }), BoardError);
+    assert.throws(() => prices.save({ currency: "USD", default: { output_tokens: 8 }, recipes: {} }), BoardError);
+    assert.throws(() => prices.save({ currency: "USD", default: [], recipes: {} }), BoardError);
+    assert.deepEqual(prices.save({ currency: "USD", default: full, recipes: { a: full } }), { currency: "USD", default: full, recipes: { a: full } });
+    assert.deepEqual(openPrices(path).get().default, full);
+    assert.deepEqual(prices.save({ currency: "USD", default: null, recipes: { a: full } }), saved);
     assert.deepEqual(prices.get(), saved);
     writeFileSync(path, "{broken");
     assert.deepEqual(openPrices(path).get(), { currency: "CNY", recipes: {} });

@@ -681,7 +681,7 @@ function priceRows(rows, prices) {
     row.token_cost = null;
     const reported = TOKEN_FIELDS.filter((field) => Number.isInteger(row[field]) && row[field] >= 0);
     if (reported.length === 0) continue;
-    const price = prices?.recipes?.[row.recipe_id];
+    const price = prices?.recipes?.[row.recipe_id] ?? prices?.default;
     // A run is left out rather than undercounted when one of its token kinds has no price.
     if (!price || reported.some((field) => row[field] > 0 && price[field] == null)) {
       unpriced += 1;
@@ -689,7 +689,7 @@ function priceRows(rows, prices) {
     }
     row.token_cost = reported.reduce((sum, field) => sum + row[field] * (price[field] ?? 0), 0) / 1_000_000;
   }
-  const note = "估算金额按每条链路填写的 token 单价计算，不是账单。";
+  const note = "估算金额按填写的 token 单价计算，不是账单。";
   return unpriced > 0 ? `${note}有 ${unpriced} 次运行缺少单价，没有计入。` : note;
 }
 

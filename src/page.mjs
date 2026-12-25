@@ -373,6 +373,7 @@ export function pageHtml() {
   #prices { width: min(520px, 94vw); }
   .price-intro { margin: 0 0 16px; color: var(--muted); font-size: 12px; line-height: 1.6; }
   .price-row { padding: 14px 0; border-top: 1px solid var(--line); }
+  .price-hint { margin: -4px 0 10px; color: var(--muted); font-size: 12px; line-height: 1.6; }
   .price-name { display: flex; align-items: center; gap: 8px; margin-bottom: 10px; font-weight: 600; }
   .price-name span { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
   .price-name button { flex: none; color: var(--accent); font-size: 12px; font-weight: 400; }
@@ -2169,10 +2170,13 @@ async function openPrices() {
   if (Array.isArray(results[0])) RECIPES = results[0];
   if (results[1].error) return toast(results[1].error);
   PRICES = results[1];
-  const known = RECIPES.map(function (recipe) { return recipe.recipe_id; });
   const rows = RECIPES.filter(function (recipe) { return recipe.runs > 0 || PRICES.recipes[recipe.recipe_id]; })
-    .sort(function (left, right) { return right.runs - left.runs; })
-    .concat(Object.keys(PRICES.recipes).filter(function (id) { return known.indexOf(id) < 0; }).map(function (id) { return { recipe_id: id, name: id }; }));
+    .sort(function (left, right) { return right.runs - left.runs; });
+  // Saved prices without a row belong to another kernel's recipes. They stay out of sight and are kept on save.
+  const kept = {};
+  Object.keys(PRICES.recipes).forEach(function (id) {
+    if (!rows.some(function (recipe) { return recipe.recipe_id === id; })) kept[id] = PRICES.recipes[id];
+  });
   let currency = PRICES.currency;
   const paintCurrency = function () {
     document.querySelectorAll("#p-currency button").forEach(function (button) {
@@ -2182,34 +2186,54 @@ async function openPrices() {
   };
   paintCurrency();
   $("#p-error").textContent = "";
-  $("#p-rows").innerHTML = rows.length ? rows.map(function (recipe) {
-    const price = PRICES.recipes[recipe.recipe_id] || {};
-    return '<div class="price-row" data-recipe="' + esc(recipe.recipe_id) + '"><div class="price-name"><span title="' + esc(recipe.name) + '">' + esc(recipe.name) + "</span>" +
-      (rows.length > 1 ? '<button type="button" data-copy-price>用到全部链路</button>' : "") + '</div><div class="price-cells">' +
-      PRICE_FIELDS.map(function (field) {
-        return "<label>" + field[1] + '<input class="text" type="text" inputmode="decimal" autocomplete="off" data-price="' + field[0] + '" placeholder="' + (field[2] ? "未填" : "可不填") + '" value="' + (price[field[0]] == null ? "" : price[field[0]]) + '"></label>';
-      }).join("") + "</div></div>";
-  }).join("") : blank("还没有链路运行过");
+  const cells = function (price) {
+    return '<div class="price-cells">' + PRICE_FIELDS.map(function (field) {
+      return "<label>" + field[1] + '<input class="text" type="text" inputmode="decimal" autocomplete="off" data-price="' + field[0] + '" value="' + (price[field[0]] == null ? "" : price[field[0]]) + '"></label>';
+    }).join("") + "</div>";
+  };
+  $("#p-rows").innerHTML = '<div class="price-row" data-default><div class="price-name"><span>默认单价</span></div>' +
+    '<p class="price-hint">没有单独填写的链路都用这一组。默认单价和币种在切换核心后仍然有效。</p>' + cells(PRICES.default || {}) + "</div>" +
+    rows.map(function (recipe) {
+      const name = recipe.deleted ? "已删除的链路 …" + recipe.recipe_id.slice(-6) : recipe.name;
+      return '<div class="price-row" data-recipe="' + esc(recipe.recipe_id) + '"><div class="price-name"><span title="' + esc(recipe.name) + '">' + esc(name) + "</span>" +
+        (rows.length > 1 ? '<button type="button" data-copy-price>用到全部链路</button>' : "") + "</div>" + cells(PRICES.recipes[recipe.recipe_id] || {}) + "</div>";
+    }).join("");
+  const priceInput = function (row, field) { return row.querySelector('[data-price="' + field[0] + '"]'); };
+  const isEmpty = function (row) { return PRICE_FIELDS.every(function (field) { return priceInput(row, field).value.trim() === ""; }); };
+  /** An empty recipe shows the default it will use. */
+  const paintPlaceholders = function () {
+    const base = $("#p-rows").querySelector("[data-default]");
+    $("#p-rows").querySelectorAll(".price-row").forEach(function (row) {
+      const inherits = row !== base && isEmpty(row) && !isEmpty(base);
+      PRICE_FIELDS.forEach(function (field) {
+        const value = inherits ? priceInput(base, field).value.trim() : "";
+        priceInput(row, field).placeholder = value ? "默认 " + value : field[2] ? "未填" : "可不填";
+      });
+    });
+  };
+  paintPlaceholders();
   $("#p-rows").querySelectorAll("input").forEach(function (input) {
-    input.oninput = function () { input.classList.remove("wrong"); $("#p-error").textContent = ""; };
+    input.oninput = function () { input.classList.remove("wrong"); $("#p-error").textContent = ""; paintPlaceholders(); };
   });
   $("#p-rows").querySelectorAll("[data-copy-price]").forEach(function (button) {
     button.onclick = function () {
       const from = button.closest(".price-row");
       PRICE_FIELDS.forEach(function (field) {
-        const value = from.querySelector('[data-price="' + field[0] + '"]').value;
-        $("#p-rows").querySelectorAll('[data-price="' + field[0] + '"]').forEach(function (input) { input.value = value; input.classList.remove("wrong"); });
+        const value = priceInput(from, field).value;
+        $("#p-rows").querySelectorAll("[data-recipe]").forEach(function (row) { priceInput(row, field).value = value; priceInput(row, field).classList.remove("wrong"); });
       });
       $("#p-error").textContent = "";
+      paintPlaceholders();
     };
   });
   $("#p-save").onclick = async function () {
-    const recipes = {};
+    const recipes = Object.assign({}, kept);
+    let fallback = null;
     let problem = "";
     $("#p-rows").querySelectorAll(".price-row").forEach(function (row) {
       const price = {};
-      const inputs = PRICE_FIELDS.map(function (field) { return { field: field, input: row.querySelector('[data-price="' + field[0] + '"]') }; });
-      const used = inputs.some(function (item) { return item.input.value.trim() !== ""; });
+      const inputs = PRICE_FIELDS.map(function (field) { return { field: field, input: priceInput(row, field) }; });
+      const used = !isEmpty(row);
       inputs.forEach(function (item) {
         const text = item.input.value.trim();
         const value = Number(text);
@@ -2218,11 +2242,12 @@ async function openPrices() {
         if (wrong) problem = problem || (text === "" ? "标红的单价还没有填" : "标红的单价不是有效数字");
         else if (text !== "") price[item.field[0]] = value;
       });
-      if (used) recipes[row.dataset.recipe] = price;
+      if (used && row.dataset.recipe) recipes[row.dataset.recipe] = price;
+      else if (used) fallback = price;
     });
     $("#p-error").textContent = problem;
     if (problem) return;
-    const saved = await api("/api/prices", "PUT", { currency: currency, recipes: recipes });
+    const saved = await api("/api/prices", "PUT", { currency: currency, default: fallback, recipes: recipes });
     if (saved.error) { $("#p-error").textContent = saved.error; return; }
     PRICES = saved;
     closePrices();
