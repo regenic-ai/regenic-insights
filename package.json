@@ -1,6 +1,6 @@
 {
   "name": "@regenicapi/regenic-insights",
-  "version": "0.1.5",
+  "version": "0.1.6",
   "description": "按连接器、规则和 Agent 统计同步量、运行结果和耗时。",
   "keywords": [
     "regenic-plugin",
@@ -44,8 +44,8 @@
     ],
     "changelog": "CHANGELOG.md",
     "releaseSummaries": {
-      "en": "Adds a built-in rule execution dashboard with run results, token use and estimated cost by recipe, daily trends, and conversations.",
-      "zh": "新增内置仪表盘「规则执行观测」，集中查看运行结果、各链路的 token 消耗和估算金额、每日趋势和会话列表。"
+      "en": "Adds a default token price, and the price panel now lists only recipes from the current kernel. Prices for other kernels are kept.",
+      "zh": "新增默认单价。token 单价面板只列当前核心的链路，其他核心的单价会保留。"
     },
     "legacyIds": [
       "bioby.insights"
