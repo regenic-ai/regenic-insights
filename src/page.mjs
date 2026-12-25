@@ -120,6 +120,10 @@ export function pageHtml() {
   .body { flex: 1; min-height: 0; display: flex; flex-direction: column; }
   .note { display: flex; gap: 5px; align-items: flex-start; margin: 8px 0 0; color: var(--muted); font-size: 11.5px; line-height: 1.4; }
   .note svg { width: 13px; height: 13px; margin-top: 1px; }
+  .head:has(.tip) h3 { flex: 0 1 auto; }
+  .head .tip { display: grid; place-items: center; flex: none; color: var(--muted); cursor: help; }
+  .head .tip svg { width: 13px; height: 13px; }
+  .head .tip + .tools { margin-left: auto; }
   .resize { position: absolute; right: 3px; bottom: 3px; width: 16px; height: 16px; cursor: nwse-resize; opacity: 0; }
   .widget:hover .resize { opacity: 1; }
   .resize::before { content: ""; position: absolute; right: 4px; bottom: 4px; width: 6px; height: 6px; border-right: 1.5px solid var(--muted); border-bottom: 1.5px solid var(--muted); border-bottom-right-radius: 2px; }
@@ -173,17 +177,19 @@ export function pageHtml() {
   .legend .pct { color: var(--muted); font-variant-numeric: tabular-nums; }
   .legend b { font-weight: 600; font-variant-numeric: tabular-nums; min-width: 32px; text-align: right; }
 
-  .table { flex: 1; min-height: 0; display: flex; flex-direction: column; }
+  .table { flex: 1; min-height: 0; display: flex; flex-direction: column; overflow-x: auto; overflow-y: hidden; }
   .thead, .trow { display: grid; grid-template-columns: 22px minmax(0, 1fr) auto; align-items: center; gap: 10px; padding: 0 8px; }
-  .thead { height: 28px; color: var(--muted); font-size: 12px; border-bottom: 1px solid var(--line); }
-  .thead span:last-child { text-align: right; }
+  .thead { flex: none; height: 28px; color: var(--muted); font-size: 12px; border-bottom: 1px solid var(--line); }
+  .thead > span { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .thead .val, .trow .val { text-align: right; white-space: nowrap; }
+  .trow .val { border: 0; background: transparent; padding: 0; font: inherit; color: inherit; cursor: pointer; }
   .tbody { flex: 1; min-height: 0; overflow: auto; }
   .trow { position: relative; width: 100%; height: 34px; border-radius: 6px; }
   .trow:hover { background: var(--hover); }
   .trow .rank { color: var(--muted); font-size: 12px; font-variant-numeric: tabular-nums; }
-  .trow .lbl { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .trow .lbl { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; border: 0; background: transparent; padding: 0; font: inherit; color: inherit; text-align: left; cursor: pointer; }
   .trow .val { font-weight: 600; font-variant-numeric: tabular-nums; text-align: right; }
-  .trow > span { position: relative; z-index: 1; }
+  .trow > span, .trow > button { position: relative; z-index: 1; }
   .trow .fill { position: absolute; left: 0; top: 3px; bottom: 3px; border-radius: 6px; background: var(--accent); opacity: .09; }
   .list { flex: 1; min-height: 0; display: flex; flex-direction: column; container-type: inline-size; }
   .lscroll { flex: 1; min-height: 0; overflow: auto; }
@@ -339,6 +345,7 @@ export function pageHtml() {
   .lrow:hover { --rowbg: var(--hover); }
   .lhead > .hcell { display: flex; align-items: center; gap: 2px; position: relative; height: 100%; overflow: visible; }
   .lhead > .hcell.num { justify-content: flex-end; }
+  .lhead > .hcell.num .hmenu, .lhead .sorter.num svg { order: -1; }
   .lhead .hcell > span { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
   .lhead .hmenu { display: grid; place-items: center; width: 18px; height: 18px; flex: none; border-radius: 4px; color: var(--muted); opacity: 0; transition: opacity .12s; }
   .lhead .hmenu svg { width: 12px; height: 12px; }
@@ -1064,9 +1071,11 @@ function cardHtml(component, data, withTools) {
     : "";
   const heading = component.presentation === "list" ? listHeading(component) : (component.title || labelOf(component.measure));
   const filterRow = component.presentation === "list" && withTools ? attributeFilterBar(component) : "";
-  return '<header class="head"><h3>' + esc(heading) + "</h3>" + list + tools + "</header>" + filterRow +
+  const compact = component.presentation === "number";
+  const tip = compact && data.note ? '<span class="tip" role="img" aria-label="' + esc(data.note) + '" title="' + esc(data.note) + '">' + ICON.info + "</span>" : "";
+  return '<header class="head"><h3>' + esc(heading) + "</h3>" + tip + list + tools + "</header>" + filterRow +
     '<div class="body">' + chartHtml(component, namedSplit(component, data)) + "</div>" +
-    (data.note ? '<p class="note">' + ICON.info + "<span>" + esc(data.note) + "</span></p>" : "") +
+    (data.note && !compact ? '<p class="note">' + ICON.info + "<span>" + esc(data.note) + "</span></p>" : "") +
     (withTools ? '<span class="resize" title="拖动调整大小"></span>' : "");
 }
 
@@ -1243,14 +1252,39 @@ function donutHtml(component, buckets) {
   return '<div class="donut-wrap"><div class="donut" style="background:conic-gradient(' + stops + ')"><div class="hole"><b>' + esc(fmt(component.measure, total)) + '</b><span>合计</span></div></div><div class="legend">' + legend + "</div></div>";
 }
 
+function textWidth(text) {
+  return Array.from(String(text)).reduce(function (sum, char) { return sum + (char.charCodeAt(0) > 255 ? 13 : 8.5); }, 0);
+}
 function tableHtml(component, rows) {
   if (!rows.length) return blank(component.measure === "unreplied_count" ? "现在没有未回复的会话" : "这段时间没有数据");
+  const measures = [component.measure].concat(component.measures || []);
   const max = Math.max.apply(null, [0].concat(rows.map(function (row) { return row.value || 0; })));
   const showFill = !component.list_records && max > 0;
-  return '<div class="table"><div class="thead"><span>#</span><span>' + esc(component.list_records ? "记录" : dimLabel(component.dataset, component.split)) + "</span><span>" + esc(labelOf(component.measure)) + '</span></div><div class="tbody">' +
+  const widths = measures.map(function (measure) {
+    return Math.ceil(Math.max.apply(null, [72, textWidth(labelOf(measure))].concat(rows.map(function (row) {
+      const item = (row.series || []).filter(function (entry) { return entry.key === measure; })[0] || row;
+      return textWidth(fmt(measure, item.value, item.value == null ? "empty" : "value", item.unit));
+    }))));
+  });
+  const cols = "22px minmax(0, 1fr) " + widths.map(function (width) { return width + "px"; }).join(" ");
+  const least = "min-width:" + widths.reduce(function (sum, width) { return sum + width + 10; }, 128) + "px";
+  const heads = measures.map(function (measure) { return '<span class="val">' + esc(labelOf(measure)) + "</span>"; }).join("");
+  return '<div class="table"><div class="thead" style="grid-template-columns:' + cols + ";" + least + '"><span>#</span><span>' + esc(component.list_records ? "记录" : dimLabel(component.dataset, component.split)) + "</span>" + heads + '</div><div class="tbody" style="' + least + '">' +
     rows.map(function (row, index) {
       const fill = showFill && row.value ? '<i class="fill" style="width:' + ((row.value / max) * 100) + '%"></i>' : "";
-      return '<button type="button" class="trow" data-key="' + esc(row.key) + '" data-target="' + esc(row.target || "") + '" data-id="' + esc(row.record_id || "") + '" data-thread="' + esc(row.thread_id || "") + '"><span class="rank">' + (index + 1) + '</span><span class="lbl">' + esc(row.label) + '</span><span class="val">' + esc(fmt(component.measure, row.value, row.value == null ? "empty" : "value", row.unit)) + "</span>" + fill + "</button>";
+      const cells = measures.map(function (measure) {
+        const item = (row.series || []).filter(function (entry) { return entry.key === measure; })[0] || row;
+        const value = measure === component.measure || item.key === measure ? item.value : null;
+        const style = item.style || (value == null ? "empty" : "value");
+        return '<button type="button" class="val" data-key="' + esc(row.key) + '" data-series="' + esc(measure) +
+          '" data-target="' + esc(row.target || "") + '" data-id="' + esc(row.record_id || "") +
+          '" data-thread="' + esc(row.thread_id || "") + '">' +
+          esc(fmt(measure, value, value == null ? "empty" : style, item.unit)) + "</button>";
+      }).join("");
+      return '<div class="trow" style="grid-template-columns:' + cols + '"><span class="rank">' + (index + 1) +
+        '</span><button type="button" class="lbl" data-key="' + esc(row.key) + '" data-target="' + esc(row.target || "") +
+        '" data-id="' + esc(row.record_id || "") + '" data-thread="' + esc(row.thread_id || "") + '">' + esc(row.label) +
+        "</button>" + cells + fill + "</div>";
     }).join("") + "</div></div>";
 }
 
@@ -1268,13 +1302,13 @@ const LIST_BASE = [
   ["run", "最近运行", "148px", function (row) {
     return '<span class="run-cell">' + badge(RUN_STATUS, row.run_status, "—") + (row.run_at ? "<time>" + esc(clock(row.run_at)) + "</time>" : "") + "</span>";
   }],
-  ["run_count", "运行次数", "80px", function (row) { return '<span class="soft num">' + esc(countText(row.run_count)) + "</span>"; }],
-  ["completed_count", "成功数", "72px", function (row) { return '<span class="soft num">' + esc(countText(row.completed_count)) + "</span>"; }],
-  ["failed_count", "失败数", "72px", function (row) { return '<span class="soft num">' + esc(countText(row.failed_count)) + "</span>"; }],
-  ["uncached_input_tokens", "未缓存输入", "88px", function (row) { return '<span class="soft num">' + esc(countText(row.uncached_input_tokens)) + "</span>"; }],
-  ["cache_read_tokens", "缓存读", "88px", function (row) { return '<span class="soft num">' + esc(countText(row.cache_read_tokens)) + "</span>"; }],
-  ["cache_write_tokens", "缓存写", "88px", function (row) { return '<span class="soft num">' + esc(countText(row.cache_write_tokens)) + "</span>"; }],
-  ["output_tokens", "输出 token", "88px", function (row) { return '<span class="soft num">' + esc(countText(row.output_tokens)) + "</span>"; }],
+  ["run_count", "运行次数", "92px", function (row) { return '<span class="soft num">' + esc(countText(row.run_count)) + "</span>"; }],
+  ["completed_count", "成功数", "80px", function (row) { return '<span class="soft num">' + esc(countText(row.completed_count)) + "</span>"; }],
+  ["failed_count", "失败数", "80px", function (row) { return '<span class="soft num">' + esc(countText(row.failed_count)) + "</span>"; }],
+  ["uncached_input_tokens", "未缓存输入", "104px", function (row) { return '<span class="soft num">' + esc(countText(row.uncached_input_tokens)) + "</span>"; }],
+  ["cache_read_tokens", "缓存读", "104px", function (row) { return '<span class="soft num">' + esc(countText(row.cache_read_tokens)) + "</span>"; }],
+  ["cache_write_tokens", "缓存写", "104px", function (row) { return '<span class="soft num">' + esc(countText(row.cache_write_tokens)) + "</span>"; }],
+  ["output_tokens", "输出 token", "104px", function (row) { return '<span class="soft num">' + esc(countText(row.output_tokens)) + "</span>"; }],
   ["last_activity", "最近活动", "104px", function (row) { return "<time>" + esc(clock(row.last_activity_at)) + "</time>"; }],
   ["result", "执行结果", "220px", function (row) { return softCell(row.result_summary); }]
 ];
@@ -2108,7 +2142,7 @@ function paintDrawer() {
     if (type === "pie" && !row[3]) return;
     (groups[row[2]] = groups[row[2]] || []).push(row);
   });
-  const multi = type === "bar" || type === "line";
+  const multi = type === "bar" || type === "line" || (type === "table" && !draftComponent.list_records);
   $("#d-measure").hidden = multi;
   $("#d-measures").hidden = !multi;
   $("#d-measure-hint").hidden = !multi;
@@ -2233,7 +2267,7 @@ function sanitize(component) {
   delete component.sort; delete component.source; delete component.columns; delete component.base_columns; delete component.page_size; delete component.in_range;
   delete component.unreplied_only; delete component.item_statuses; delete component.run_statuses; delete component.attribute_filters; delete component.sort_dir;
   delete component.column_widths; delete component.frozen_columns;
-  if (component.presentation === "bar" || component.presentation === "line") {
+  if (component.presentation === "bar" || component.presentation === "line" || (component.presentation === "table" && !component.list_records)) {
     const allowed = scaleOf(component.measure);
     const seen = {};
     component.measures = (component.measures || []).filter(function (key) {

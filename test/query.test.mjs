@@ -897,6 +897,51 @@ function automationDraft() {
   };
 }
 
+test("summary tables compare measures that share one scale", () => {
+  const { store, root } = tempStore();
+  try {
+    store.apply(run("r1", "failed", "2026-12-01T00:00:00.000Z", "1"));
+    store.apply(run("r2", "completed", "2026-12-01T02:00:00.000Z", "2"));
+    store.apply(run("r3", "completed", "2026-12-02T02:00:00.000Z", "3"));
+    const board = {
+      id: "compare",
+      title: "对比",
+      builtin: false,
+      filter: {
+        range: { kind: "absolute", from: "2026-12-01T00:00:00.000Z", to: "2026-12-03T00:00:00.000Z" },
+        timezone: "UTC",
+      },
+      components: [{
+        id: "table",
+        title: "运行",
+        dataset: "work_runs",
+        measure: "run_count",
+        measures: ["completed_count", "failed_count"],
+        presentation: "table",
+        split: "status",
+      }],
+      layout: [{ component_id: "table", x: 0, y: 0, w: 12, h: 4 }],
+    };
+    const rows = component(queryBoard(store.database, board, now), "table").rows;
+    assert.deepEqual(rows.map((row) => row.key), ["completed", "failed"]);
+    assert.equal(rows[0].value, 2);
+    assert.deepEqual(rows[0].series.map((item) => [item.key, item.value]), [["run_count", 2], ["completed_count", 2], ["failed_count", 0]]);
+    assert.deepEqual(rows[1].series.map((item) => [item.key, item.value]), [["run_count", 1], ["completed_count", 0], ["failed_count", 1]]);
+    assert.equal(queryDetail(store.database, board, { component_id: "table", key: "failed", series_key: "failed_count" }, now).total, 1);
+    assert.deepEqual(validateBoard(board).components[0].measures, ["completed_count", "failed_count"]);
+    assert.throws(() => validateBoard({
+      ...board,
+      components: [{ ...board.components[0], measures: ["failure_rate"] }],
+    }), BoardError);
+    assert.throws(() => validateBoard({
+      ...board,
+      components: [{ ...board.components[0], list_records: true, split: undefined }],
+    }), BoardError);
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
 test("bar and line charts compare measures that share one scale", () => {
   const { store, root } = tempStore();
   try {

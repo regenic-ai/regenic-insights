@@ -511,7 +511,7 @@ function queryComponent(database, component, filter, now, listView) {
     return { presentation: "bar", style: "value", note: note || undefined, buckets: drawn };
   }
   const groups = capGroups(groupRows(selected.rows, component.split), component.measure, groupLimit(component));
-  if (measures.length > 1) {
+  if (measures.length > 1 && component.presentation !== "table") {
     return comparedChart(component, note, groups, (group) => group.records, measures);
   }
   const buckets = groups.map((group) => {
@@ -519,6 +519,33 @@ function queryComponent(database, component, filter, now, listView) {
     return { key: group.key, label: group.label, value: measured.value, style: measured.style, ...(measured.unit ? { unit: measured.unit } : {}) };
   });
   if (component.presentation === "table") {
+    if (measures.length > 1) {
+      return {
+        presentation: "table",
+        style: "value",
+        note: note || undefined,
+        rows: groups.map((group) => {
+          const primary = measureValue(component.measure, group.records);
+          return {
+            key: group.key,
+            label: group.label,
+            value: primary.value,
+            style: primary.style,
+            ...(primary.unit ? { unit: primary.unit } : {}),
+            series: measures.map((measure) => {
+              const measured = measureValue(measure, group.records);
+              return {
+                key: measure,
+                label: measure,
+                value: measured.value,
+                style: measured.style,
+                ...(measured.unit ? { unit: measured.unit } : {}),
+              };
+            }),
+          };
+        }),
+      };
+    }
     return { presentation: "table", style: "value", note: note || undefined, rows: buckets };
   }
   return { presentation: component.presentation, style: "value", note: note || undefined, buckets };
@@ -554,7 +581,9 @@ function scaleOf(measure) {
 }
 
 function chartMeasures(component) {
-  if (component.presentation !== "bar" && component.presentation !== "line") return [component.measure];
+  const comparable = component.presentation === "bar" || component.presentation === "line"
+    || (component.presentation === "table" && !component.list_records);
+  if (!comparable) return [component.measure];
   const allowed = scaleOf(component.measure);
   const measures = [component.measure];
   for (const measure of component.measures ?? []) {
@@ -960,8 +989,10 @@ function validateComponent(component, seen) {
 function checkMeasures(component) {
   if (component.measures == null) return;
   if (!Array.isArray(component.measures)) throw new BoardError("对比的指标不合法");
-  if (component.presentation !== "bar" && component.presentation !== "line") {
-    if (component.measures.length > 0) throw new BoardError("只有柱状图和折线图可以对比多个指标");
+  const comparable = component.presentation === "bar" || component.presentation === "line"
+    || (component.presentation === "table" && !component.list_records);
+  if (!comparable) {
+    if (component.measures.length > 0) throw new BoardError("只有柱状图、折线图和汇总表可以对比多个指标");
     return;
   }
   const allowed = scaleOf(component.measure);
@@ -973,7 +1004,7 @@ function checkMeasures(component) {
     }
     seen.add(measure);
   }
-  if (seen.size > 3) throw new BoardError("一张图最多对比 4 个指标");
+  if (seen.size > 3) throw new BoardError("最多对比 4 个指标");
   if (component.presentation === "line" && component.split && seen.size > 0) {
     throw new BoardError("对比多个指标时折线不能再拆分");
   }
