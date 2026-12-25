@@ -374,6 +374,7 @@ export function pageHtml() {
   .price-intro { margin: 0 0 16px; color: var(--muted); font-size: 12px; line-height: 1.6; }
   .price-row { padding: 14px 0; border-top: 1px solid var(--line); }
   .price-hint { margin: -4px 0 10px; color: var(--muted); font-size: 12px; line-height: 1.6; }
+  #p-currency-hint { margin: 8px 0 0; }
   .price-name { display: flex; align-items: center; gap: 8px; margin-bottom: 10px; font-weight: 600; }
   .price-name span { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
   .price-name button { flex: none; color: var(--accent); font-size: 12px; font-weight: 400; }
@@ -459,7 +460,7 @@ export function pageHtml() {
   <div class="panel-head"><h2>token 单价</h2><button class="close" data-close-prices type="button" title="关闭"></button></div>
   <div class="panel-body">
     <p class="price-intro">按每百万 token 填写，用来估算金额。单价改动后，所选时间内的历史运行也按新单价计算。缓存写可以不填。</p>
-    <div class="section"><div class="label">币种</div><div class="seg" id="p-currency"><button type="button" data-v="CNY">人民币 ¥</button><button type="button" data-v="USD">美元 $</button></div></div>
+    <div class="section"><div class="label">币种</div><div class="seg" id="p-currency"><button type="button" data-v="CNY">人民币 ¥</button><button type="button" data-v="USD">美元 $</button></div><p class="price-hint" id="p-currency-hint" hidden></p></div>
     <div id="p-rows"></div>
   </div>
   <div class="panel-foot">
@@ -2178,7 +2179,10 @@ async function openPrices() {
     if (!rows.some(function (recipe) { return recipe.recipe_id === id; })) kept[id] = PRICES.recipes[id];
   });
   let currency = PRICES.currency;
+  const keptCount = Object.keys(kept).length;
   const paintCurrency = function () {
+    $("#p-currency-hint").hidden = currency === PRICES.currency || keptCount === 0;
+    $("#p-currency-hint").textContent = "其他核心的 " + keptCount + " 条链路单价也会按" + (currency === "USD" ? "美元" : "人民币") + "计算，数字不会换算。";
     document.querySelectorAll("#p-currency button").forEach(function (button) {
       button.classList.toggle("on", button.dataset.v === currency);
       button.onclick = function () { currency = button.dataset.v; paintCurrency(); };
