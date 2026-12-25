@@ -510,7 +510,7 @@ function queryComponent(database, component, filter, now, listView) {
     }
     return { presentation: "bar", style: "value", note: note || undefined, buckets: drawn };
   }
-  const groups = capGroups(groupRows(selected.rows, component.split), component.measure, groupLimit(component));
+  const groups = capGroups(groupRows(selected.rows, component.split), component.measure, groupLimit(component), measures);
   if (measures.length > 1 && component.presentation !== "table") {
     return comparedChart(component, note, groups, (group) => group.records, measures);
   }
@@ -572,7 +572,7 @@ function locate(database, component, filter, key, seriesKey, now) {
     if (!bucket) return [];
     return measureValue(measure, selected.rows.filter((row) => inBucket(row, bucket))).records;
   }
-  const group = capGroups(groupRows(selected.rows, component.split), component.measure, groupLimit(component)).find((item) => item.key === key);
+  const group = capGroups(groupRows(selected.rows, component.split), component.measure, groupLimit(component), measures).find((item) => item.key === key);
   return group ? measureValue(measure, group.records).records : [];
 }
 
@@ -777,13 +777,14 @@ function dimensionKey(row, dimension) {
   return value || "(空)";
 }
 
-function capGroups(groups, measure, limit = 8) {
+/** A group stays when any compared measure has a value; groups without the main one sort last. */
+function capGroups(groups, measure, limit = 8, measures = [measure]) {
   const additive = ADDITIVE.has(measure);
   if (!additive) {
     return groups
       .map((group) => ({ ...group, score: measureValue(measure, group.records).value }))
       .sort(byScore)
-      .filter((group) => group.score != null)
+      .filter((group) => group.score != null || measures.some((item) => measureValue(item, group.records).value != null))
       .slice(0, limit);
   }
   const named = groups.filter((group) => group.key !== "other");
@@ -1133,8 +1134,12 @@ function shownAttributeColumns(component, filter, database) {
   return saved.filter((key) => present.has(key));
 }
 
-/** Keep freeze on the same columns after the list order changed. */
+/**
+ * Keep freeze on the same columns after the list order changed.
+ * Pass `false` as the database while it is being rebuilt: which columns show is unknown, so nothing changes yet.
+ */
 export function migrateListFrozenColumns(component, filter = {}, database) {
+  if (database === false) return false;
   if (component?.presentation !== "list" || !(component.frozen_columns > 0)) return false;
   if (component.frozen_columns_rev === LIST_FROZEN_COLUMNS_REV) return false;
   const hideSource = Boolean(component.source || filter.channel);
@@ -1165,9 +1170,11 @@ function keptFrozenColumns(component, filter, database) {
   };
   migrateListBaseColumns(next);
   migrateListFrozenColumns(next, filter, database);
-  return next.frozen_columns > 0
-    ? { frozen_columns: next.frozen_columns, frozen_columns_rev: LIST_FROZEN_COLUMNS_REV }
-    : {};
+  if (!(next.frozen_columns > 0)) return {};
+  return {
+    frozen_columns: next.frozen_columns,
+    ...(next.frozen_columns_rev === LIST_FROZEN_COLUMNS_REV ? { frozen_columns_rev: LIST_FROZEN_COLUMNS_REV } : {}),
+  };
 }
 
 function keptBaseColumns(component) {

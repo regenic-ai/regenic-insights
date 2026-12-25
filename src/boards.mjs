@@ -47,15 +47,21 @@ export function builtinBoards() {
   };
 }
 
-export function openBoards(path, database) {
+/** `ready` is false while the analysis database is being rebuilt; call `databaseReady` once it is done. */
+export function openBoards(path, database, ready = true) {
   const boards = load(path);
-  let migrated = false;
-  for (const board of Object.values(boards)) {
-    for (const component of board.components || []) {
-      if (migrateListBaseColumns(component)) migrated = true;
-      if (migrateListFrozenColumns(component, board.filter, database)) migrated = true;
+  const records = () => (ready ? database : false);
+  const migrate = () => {
+    let migrated = false;
+    for (const board of Object.values(boards)) {
+      for (const component of board.components || []) {
+        if (migrateListBaseColumns(component)) migrated = true;
+        if (migrateListFrozenColumns(component, board.filter, records())) migrated = true;
+      }
     }
-  }
+    return migrated;
+  };
+  const migrated = migrate();
   for (const [id, builtin] of Object.entries(builtinBoards())) {
     if (!boards[id]) boards[id] = builtin;
     boards[id].id = id;
@@ -63,6 +69,10 @@ export function openBoards(path, database) {
   }
   if (migrated) persist(path, boards);
   return {
+    databaseReady() {
+      ready = true;
+      if (migrate()) persist(path, boards);
+    },
     list() {
       return Object.values(boards);
     },
@@ -70,7 +80,7 @@ export function openBoards(path, database) {
       return boards[id] ? structuredClone(boards[id]) : null;
     },
     save(input) {
-      const board = validateBoard(input, database);
+      const board = validateBoard(input, records());
       if (RESERVED.has(board.id)) {
         board.builtin = true;
       } else if (board.builtin) {
@@ -88,7 +98,7 @@ export function openBoards(path, database) {
         id: `board_${randomBytes(8).toString("hex")}`,
         title: `${source.title} 副本`,
         builtin: false,
-      }, database);
+      }, records());
       boards[next.id] = next;
       persist(path, boards);
       return structuredClone(next);

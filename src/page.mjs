@@ -1517,7 +1517,7 @@ function utcStamp(localValue) {
   if (!localValue) return "";
   const date = new Date(localValue);
   if (isNaN(date.getTime())) return "";
-  return date.toISOString().replace(/\.\d{3}Z$/, "Z");
+  return date.toISOString().replace(/\\.\\d{3}Z$/, "Z");
 }
 function localStamp(value) {
   if (!value) return "";
@@ -1702,7 +1702,7 @@ function paintAttributePopover(pop, card, component, key) {
       pop.querySelectorAll("[data-edge]").forEach(function (input) {
         const value = input.value.trim();
         if (!value) return;
-        if (!/^-?(?:0|[1-9]\d*)(?:\.\d+)?$/.test(value)) pending = true;
+        if (!/^-?(?:0|[1-9]\\d*)(?:\\.\\d+)?$/.test(value)) pending = true;
         else next[input.dataset.edge] = value;
       });
       setFootCount(pop, pending ? "请输入数字" : "");

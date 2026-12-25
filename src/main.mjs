@@ -13,7 +13,7 @@ const pageSecret = process.env.REGENIC_EXTENSION_PAGE_SECRET ?? "";
 const dataDir = process.env.REGENIC_EXTENSION_DATA_DIR ?? ".";
 const port = Number(process.env.PORT ?? "0");
 const store = openStore(join(dataDir, "insights.sqlite"));
-const boards = openBoards(join(dataDir, "boards.json"), store.database);
+const boards = openBoards(join(dataDir, "boards.json"), store.database, Boolean(store.meta("epoch")));
 const state = {
   rebuilding: !store.meta("epoch"),
   progress: "正在重建",
@@ -232,6 +232,7 @@ async function rebuild() {
   state.historyFrom = store.meta("history_from");
   state.rebuilding = false;
   state.progress = "";
+  boards.databaseReady();
 }
 
 async function readForward() {

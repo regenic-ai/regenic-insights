@@ -6,6 +6,7 @@ import { test } from "node:test";
 import { openBoards } from "../src/boards.mjs";
 import { builtinBoards } from "../src/boards.mjs";
 import { attributeFields, attributeValues, BoardError, nearestRank, queryBoard, queryDetail, queryList, recipeOptions, recipeSummary, resolveRange, validateBoard } from "../src/query.mjs";
+import { pageHtml } from "../src/page.mjs";
 import { openStore } from "../src/store.mjs";
 
 const now = new Date("2026-12-03T12:00:00.000Z");
@@ -239,6 +240,84 @@ test("frozen column migration ignores attribute columns the list is not showing"
   } finally {
     rmSync(root, { recursive: true, force: true });
   }
+});
+
+test("frozen column migration waits until the database is rebuilt", () => {
+  const { store, root } = tempStore();
+  try {
+    const path = join(root, "boards.json");
+    const saved = {
+      id: "orders",
+      title: "订单",
+      builtin: false,
+      filter: { range: { kind: "relative", preset: "last_7_days" }, timezone: "UTC" },
+      components: [{ id: "list", dataset: "conversations", measure: "orchestration", presentation: "list", source: "shop", columns: ["stage"], frozen_columns: 4 }],
+      layout: [{ component_id: "list", x: 0, y: 0, w: 12, h: 8 }],
+    };
+    writeFileSync(path, JSON.stringify({ boards: { orders: saved } }));
+    const boards = openBoards(path, store.database, false);
+    const list = () => boards.get("orders").components[0];
+    assert.equal(list().frozen_columns, 4);
+    assert.equal(list().frozen_columns_rev, undefined);
+    boards.save({ ...boards.get("orders"), title: "改名" });
+    assert.equal(list().frozen_columns, 4);
+    assert.equal(list().frozen_columns_rev, undefined);
+    store.apply({
+      seq: "1",
+      kind: "conversation",
+      op: "upsert",
+      record_id: "shop:1",
+      at: "2026-12-01T00:00:00.000Z",
+      record: { display_name: "店铺会话", source: "shop", last_activity_at: "2026-12-01T00:00:00.000Z", attributes: { stage: "OPEN" } },
+    });
+    boards.databaseReady();
+    assert.equal(list().frozen_columns, 3);
+    assert.equal(list().frozen_columns_rev, 2);
+    boards.databaseReady();
+    assert.equal(list().frozen_columns, 3);
+    assert.equal(openBoards(path, store.database).get("orders").components[0].frozen_columns, 3);
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test("token comparisons keep groups that lack the main measure", () => {
+  const { store, root } = tempStore();
+  try {
+    const tokens = (record, values) => ({ ...record, record: { ...record.record, ...values } });
+    store.apply(tokens(run("r1", "completed", "2026-12-02T01:00:00.000Z", "1"), { uncached_input_tokens: 100, output_tokens: 10 }));
+    store.apply(tokens(run("r2", "failed", "2026-12-02T02:00:00.000Z", "2"), { output_tokens: 70 }));
+    store.apply(run("r3", "cancelled", "2026-12-02T03:00:00.000Z", "3"));
+    const item = (id, presentation, measures) => ({ id, title: id, dataset: "work_runs", measure: "uncached_input_tokens", measures, presentation, split: "status" });
+    const board = {
+      id: "tokens",
+      title: "token",
+      builtin: false,
+      filter: { range: { kind: "relative", preset: "last_7_days" }, timezone: "UTC" },
+      components: [item("table", "table", ["output_tokens"]), item("bar", "bar", ["output_tokens"]), item("single", "table", [])],
+      layout: ["table", "bar", "single"].map((id, index) => ({ component_id: id, x: 0, y: index * 4, w: 12, h: 4 })),
+    };
+    const result = queryBoard(store.database, board, now);
+    const values = (groups) => groups.map((group) => [group.key, ...group.series.map((entry) => entry.value)]);
+    assert.deepEqual(values(component(result, "table").rows), [["completed", 100, 10], ["failed", null, 70]]);
+    assert.deepEqual(values(component(result, "bar").buckets), [["completed", 100, 10], ["failed", null, 70]]);
+    assert.deepEqual(component(result, "single").rows.map((row) => row.key), ["completed"]);
+    for (const id of ["table", "bar"]) {
+      assert.equal(queryDetail(store.database, board, { component_id: id, key: "failed", series_key: "output_tokens" }, now).total, 1);
+    }
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test("page script keeps the backslashes in its patterns", () => {
+  const html = pageHtml();
+  const source = html.match(/if \(!\/(\^-\?.*?\$)\/\.test\(value\)\) pending/)?.[1];
+  assert.ok(source);
+  const number = new RegExp(source);
+  for (const value of ["0", "7", "50", "-12", "1200.75"]) assert.ok(number.test(value), value);
+  for (const value of ["", "abc", "05", "1.", "1d"]) assert.ok(!number.test(value), value);
+  assert.ok(html.includes(String.raw`replace(/\.\d{3}Z$/, "Z")`));
 });
 
 test("list token sorts follow the period totals shown in the cells", () => {
