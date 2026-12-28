@@ -408,26 +408,72 @@ test("token amounts per recipe can be built from an empty start, as the README d
   });
 });
 
-test("a conversation list can sum a run field for each conversation", () => {
+test("a conversation list shows, sorts by and keeps fields of the conversations table", () => {
   withTables(({ store, tables, engine }) => {
     seed(store);
-    const amount = add(tables, engine, "work_runs", { name: "两倍输出", type: "formula", expression: "[输出 token] * 2", format: { formatter: "digital", precision: 0 } });
+    const run = (id, at, recipe, output) => store.apply({ seq: id.slice(1), kind: "work_run", op: "upsert", record_id: id, at, record: { work_item_id: "i1", recipe_id: recipe, status: "completed", created_at: at, updated_at: at, output_tokens: output } });
+    run("x101", "2026-10-01T00:00:00.000Z", "recipe-1", 1000);
+    run("x102", "2026-12-01T00:00:00.000Z", "recipe-2", 5);
+    const mine = [{ field_id: "thread_id", operator: "==", value: { type: "field_ref", field_id: "id" } }];
+    const lookup = { type: "lookup", from: "work_runs", select: "output_tokens", where: mine, aggregate: "sum" };
+    const all = add(tables, engine, "conversations", { ...lookup, name: "全部输出" });
+    const now7 = add(tables, engine, "conversations", { ...lookup, name: "范围内输出", follow_board: true });
+    const twice = add(tables, engine, "conversations", { name: "两倍", type: "formula", expression: "[范围内输出] * 2" });
     const board = {
       id: "b", title: "板", builtin: false,
       filter: { range: { kind: "relative", preset: "last_7_days" }, timezone: "UTC" },
-      components: [{ id: "list", dataset: "conversations", measure: "orchestration", presentation: "list", stats: [amount, "output_tokens"] }],
+      components: [{ id: "list", dataset: "conversations", measure: "orchestration", presentation: "list", table_fields: [all, now7, twice, "first_response_minutes"], sort: `field:${now7}`, sort_dir: "asc", column_widths: { [`field:${all}`]: 90, "field:gone": 90 } }],
       layout: [{ component_id: "list", x: 0, y: 0, w: 12, h: 6 }],
     };
-    const page = queryList(store.database, board, { component_id: "list" }, now, tables.data);
-    assert.deepEqual(page.stat_fields.map((field) => field.name), ["两倍输出", "输出 token"]);
-    assert.deepEqual(Object.fromEntries(page.rows.map((row) => [row.record_id, row.stats])), {
-      "crm:1": { [amount]: 60, output_tokens: 30 },
-      "crm:2": { [amount]: 60, output_tokens: 30 },
-      "crm:3": { [amount]: null, output_tokens: null },
-    });
-    const onlyRecipe = queryList(store.database, { ...board, filter: { ...board.filter, recipe_id: "recipe-1" } }, { component_id: "list" }, now, tables.data);
-    assert.equal(onlyRecipe.rows.find((row) => row.record_id === "crm:1").stats.output_tokens, 30);
-    assert.throws(() => validateBoard({ ...board, components: [{ ...board.components[0], stats: Array.from({ length: 9 }, (_, index) => `f${index}`) }] }), BoardError);
+    const ask = (change = {}, filter = {}, offset = 0) => queryList(store.database, { ...board, filter: { ...board.filter, ...filter }, components: [{ ...board.components[0], ...change }] }, { component_id: "list", offset }, now, tables.data);
+    const read = (page, field) => page.rows.map((row) => [row.record_id, row.cells[field]?.number ?? null]);
+    const page = ask();
+    assert.deepEqual(page.table_fields.map((field) => [field.name, field.numeric]), [["全部输出", true], ["范围内输出", true], ["两倍", true], ["首次响应分钟数", true]]);
+    // Conversations without a value stay last in both directions.
+    assert.deepEqual(read(page, now7), [["crm:2", 30], ["crm:1", 35], ["crm:3", null]]);
+    assert.deepEqual(read(ask({ sort_dir: "desc" }), now7), [["crm:1", 35], ["crm:2", 30], ["crm:3", null]]);
+    assert.deepEqual(read(page, all), [["crm:2", 30], ["crm:1", 1035], ["crm:3", null]]);
+    assert.deepEqual(read(page, twice), [["crm:2", 60], ["crm:1", 70], ["crm:3", null]]);
+    // The same runs as the token column beside it, whichever filter the board has.
+    for (const filter of [{}, { recipe_id: "recipe-1" }, { channel: "crm" }, { range: { kind: "absolute", from: "2026-09-30T00:00:00.000Z", to: "2026-10-02T00:00:00.000Z" } }]) {
+      for (const row of ask({}, filter).rows) assert.equal(row.cells[now7]?.number ?? null, row.output_tokens);
+    }
+    const saved = validateBoard(board).components[0];
+    assert.deepEqual(saved.column_widths, { [`field:${all}`]: 90 });
+    assert.deepEqual(validateBoard({ ...board, components: [saved] }).components[0], saved);
+    assert.equal(validateBoard({ ...board, components: [{ ...board.components[0], table_fields: [all] }] }).components[0].sort, "last_activity");
+    assert.throws(() => ask({ table_fields: Array.from({ length: 9 }, (_, index) => `f${index}`) }), BoardError);
+
+    // Deleting a field names the list, also when the list only reads it through another field.
+    const call = (method, path) => handleTables({ method, url: new URL(`http://x${path}`), tables, engine, boards: [{ title: "板", components: [{ title: "列表", presentation: "list", table_fields: [twice] }] }] });
+    assert.deepEqual(call("GET", `/api/tables/conversations/usage/${now7}`).components, ["仪表盘「板」的分页列表"]);
+    assert.deepEqual(call("GET", `/api/tables/conversations/usage/${all}`).components, []);
+    call("DELETE", `/api/tables/conversations/fields/${now7}`);
+    const after = ask();
+    assert.equal(after.table_fields[1].name, "范围内输出（已删除）");
+    assert.match(after.rows[0].cells[twice].error, /「范围内输出」已删除/);
+    assert.equal(after.total, 3);
+  });
+});
+
+test("sorting a list by a field reaches rows beyond the first page", () => {
+  withTables(({ store, tables, engine }) => {
+    let seq = 0;
+    const put = (kind, id, record) => store.apply({ seq: String(++seq), kind, op: "upsert", record_id: id, at: "2026-12-01T00:00:00.000Z", record });
+    for (let index = 0; index < 25; index += 1) {
+      const at = `2026-12-01T00:00:${String(index).padStart(2, "0")}.000Z`;
+      put("conversation", `c${index}`, { display_name: `会话${index}`, source: "crm", last_activity_at: at });
+      put("work_item", `i${index}`, { thread_id: `c${index}`, status: "done", created_at: at, updated_at: at });
+      put("work_run", `r${index}`, { work_item_id: `i${index}`, status: "completed", created_at: at, updated_at: at, output_tokens: 100 - index });
+    }
+    const field = add(tables, engine, "conversations", { name: "输出", type: "lookup", from: "work_runs", select: "output_tokens", where: [{ field_id: "thread_id", operator: "==", value: { type: "field_ref", field_id: "id" } }], aggregate: "sum" });
+    const board = {
+      id: "b", title: "板", builtin: false, filter: { range: { kind: "relative", preset: "last_7_days" }, timezone: "UTC" },
+      components: [{ id: "list", dataset: "conversations", measure: "orchestration", presentation: "list", table_fields: [field], sort: `field:${field}`, page_size: 10 }],
+      layout: [{ component_id: "list", x: 0, y: 0, w: 12, h: 6 }],
+    };
+    const ids = [0, 10, 20].flatMap((offset) => queryList(store.database, board, { component_id: "list", offset }, now, tables.data).rows.map((row) => row.record_id));
+    assert.deepEqual(ids, Array.from({ length: 25 }, (_, index) => `c${index}`));
   });
 });
 

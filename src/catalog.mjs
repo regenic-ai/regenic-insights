@@ -13,6 +13,9 @@ export const DIMENSIONS = {
 };
 
 export const LIST_MEASURE = "orchestration";
+/** A list row is one record of this table, so its fields can be shown as columns. */
+export const LIST_TABLE = "conversations";
+export const LIST_FIELDS_MAX = 8;
 /** Base columns a list may sort by. A shown field sorts as `attr:<key>`. */
 export const LIST_SORTS = [
   "last_activity",

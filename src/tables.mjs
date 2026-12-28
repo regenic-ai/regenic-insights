@@ -53,7 +53,9 @@ function cleanLookup(input, table, schema) {
     if (typeof value === "string" && value.length > 200) throw new BoardError("条件里的文字最长 200 个字");
     return { field_id: condition.field_id, operator: condition.operator, value: { type: "constant", value } };
   });
-  return { from: input.from, select: input.select, conjunction: input.conjunction === "or" ? "or" : "and", where, aggregate: input.aggregate };
+  // Only records from Regenic have a time, a channel or a recipe the board can filter by.
+  const follows = input.follow_board === true && Boolean(from.time || from.scope.length);
+  return { from: input.from, select: input.select, conjunction: input.conjunction === "or" ? "or" : "and", where, aggregate: input.aggregate, ...(follows ? { follow_board: true } : {}) };
 }
 
 /** Checks one field against the tables as they are now and returns what to store. */

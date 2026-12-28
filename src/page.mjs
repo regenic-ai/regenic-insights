@@ -416,7 +416,6 @@ ${tablesCss}  .toast { position: fixed; left: 50%; bottom: 24px; transform: tran
     </div>
     <div class="section" id="f-lsource"><label for="d-lsource">渠道</label><select class="select" id="d-lsource"></select></div>
     <div class="section" id="f-lfields"><div class="label">显示的列<span class="hint">会话名称始终显示</span></div><div class="checks" id="d-lfields"></div></div>
-    <div class="section" id="f-lstats"><div class="label">统计<span class="hint">这条会话下各次运行的合计</span></div><div class="checks" id="d-lstats"></div></div>
     <div class="section" id="f-lsort"><div class="label">排序<span class="hint">也可以直接点表头</span></div>
       <div style="display:flex; gap:8px"><select class="select" id="d-lsort" style="flex:1"></select><div class="seg" id="d-ldir"><button type="button" data-v="asc">升序</button><button type="button" data-v="desc">降序</button></div></div>
     </div>
@@ -479,6 +478,8 @@ const ICON = {
 };
 const TYPES = [["number", "指标卡"], ["bar", "柱状图"], ["line", "折线图"], ["pie", "饼图"], ["table", "表格"], ["list", "分页列表"]];
 const LIST_MEASURE = "orchestration";
+const LIST_TABLE = "conversations";
+const LIST_FIELDS_MAX = 8;
 const ITEM_STATUS = { open: ["待处理", ""], running: ["进行中", "run"], waiting_human: ["等人工", "wait"], done: ["已完成", "ok"], failed: ["失败", "bad"], skipped: ["已跳过", ""] };
 const RUN_STATUS = { running: ["运行中", "run"], waiting_human: ["等人工", "wait"], completed: ["成功", "ok"], failed: ["失败", "bad"], cancelled: ["已取消", ""] };
 let SOURCE_NAMES = {};
@@ -1349,7 +1350,7 @@ const COLUMN_SORT = {
 };
 const SORTS_DESC = ["last_activity", "last_run", "run_count", "completed_count", "failed_count", "uncached_input_tokens", "cache_read_tokens", "cache_write_tokens", "output_tokens"];
 function sortOf(component) { return component.sort || "last_activity"; }
-function naturalDir(sort) { return SORTS_DESC.indexOf(sort) >= 0 ? "desc" : "asc"; }
+function naturalDir(sort) { return SORTS_DESC.indexOf(sort) >= 0 || sort.indexOf("field:") === 0 ? "desc" : "asc"; }
 function sortDirOf(component) {
   return component.sort_dir === "asc" || component.sort_dir === "desc" ? component.sort_dir : naturalDir(sortOf(component));
 }
@@ -1407,22 +1408,24 @@ function listColumns(component, data) {
   });
   const source = base.filter(function (column) { return column.key === "source"; });
   const rest = base.filter(function (column) { return column.key !== "source"; });
-  const stats = (data.stat_fields || []).map(function (field) {
+  const fields = (data.table_fields || []).map(function (field) {
     return {
       key: field.id,
-      id: "stat:" + field.id,
+      id: "field:" + field.id,
       label: field.name,
-      width: columnWidth(component, "stat:" + field.id, "120px"),
-      sort: "",
-      numeric: true,
+      width: columnWidth(component, "field:" + field.id, "120px"),
+      sort: "field:" + field.id,
+      numeric: field.numeric === true,
       cell: function (row) {
-        if (row.stats_failed && row.stats_failed[field.id]) return '<span class="soft num">算不出</span>';
-        const value = (row.stats || {})[field.id];
-        return '<span class="soft num">' + (value == null ? "—" : esc(formatNumber(value, field.format))) + "</span>";
+        const cell = (row.cells || {})[field.id];
+        const text = cellText(field, cell);
+        return '<span class="soft' + (field.numeric ? " num" : "") + '" title="' + esc(cell && cell.error ? cell.error : text) + '">' + esc(text) + "</span>";
       }
     };
   });
-  return source.concat(attributes, rest, stats);
+  // Next to the counts and tokens, ahead of the last two columns.
+  const tail = rest.filter(function (column) { return column.key === "last_activity" || column.key === "result"; });
+  return source.concat(attributes, rest.filter(function (column) { return tail.indexOf(column) < 0; }), fields, tail);
 }
 
 function listHtml(component, data) {
@@ -1978,9 +1981,8 @@ function paintHeaderMenu(pop, card, component, cell) {
         }
         if (action === "width" && item.column_widths) delete item.column_widths[id];
         if (action === "hide" && key) item.columns = (item.columns || []).filter(function (column) { return column !== key; });
-        if (action === "hide" && id.indexOf("stat:") === 0) {
-          item.stats = (item.stats || []).filter(function (field) { return "stat:" + field !== id; });
-          if (!item.stats.length) delete item.stats;
+        if (action === "hide" && id.indexOf("field:") === 0) {
+          item.table_fields = (item.table_fields || []).filter(function (field) { return "field:" + field !== id; });
         } else if (action === "hide" && !key) {
           item.base_columns = shownBase(item).filter(function (column) { return column !== id; });
           item.base_columns_rev = 2;
@@ -2196,7 +2198,7 @@ function paintDrawer() {
   document.querySelector('#types [data-type="list"]').hidden = fromTable;
   $("#f-table").hidden = !fromTable;
   if (fromTable) {
-    ["measure", "mode", "split", "grain", "list", "lsource", "lfields", "lstats", "lsort", "lrange", "litem", "lrun"].forEach(function (name) { $("#f-" + name).hidden = true; });
+    ["measure", "mode", "split", "grain", "list", "lsource", "lfields", "lsort", "lrange", "litem", "lrun"].forEach(function (name) { $("#f-" + name).hidden = true; });
     $("#f-title").hidden = false;
     $("#d-title").value = draftComponent.title || "";
     $("#d-title").placeholder = autoTitle(draftComponent);
@@ -2240,7 +2242,6 @@ function paintDrawer() {
   $("#f-title").hidden = isList;
   $("#f-lsource").hidden = !isList;
   $("#f-lfields").hidden = !isList;
-  $("#f-lstats").hidden = !isList;
   $("#f-lsort").hidden = !isList;
   $("#f-lrange").hidden = !isList;
   $("#f-litem").hidden = !isList;
@@ -2253,7 +2254,6 @@ function paintDrawer() {
     $("#d-lrange").checked = draftComponent.in_range === true;
     $("#d-lunreplied").checked = draftComponent.unreplied_only === true;
     paintFields();
-    paintStats();
     paintSort();
   }
   document.querySelectorAll("#d-mode button").forEach(function (button) {
@@ -2295,15 +2295,9 @@ function sanitize(component) {
       delete component.base_columns;
       delete component.base_columns_rev;
     }
-    if (Array.isArray(component.stats)) {
-      const seen = {};
-      component.stats = component.stats.filter(function (id) {
-        if (typeof id !== "string" || !id || seen[id]) return false;
-        seen[id] = true;
-        return true;
-      }).slice(0, 8);
-      if (!component.stats.length) delete component.stats;
-    } else delete component.stats;
+    const fields = (component.table_fields || []).filter(function (id, index, all) { return all.indexOf(id) === index; }).slice(0, LIST_FIELDS_MAX);
+    if (fields.length) component.table_fields = fields;
+    else delete component.table_fields;
     if (!component.in_range) delete component.in_range;
     if (!component.unreplied_only) delete component.unreplied_only;
     if (!(component.item_statuses || []).length) delete component.item_statuses;
@@ -2315,7 +2309,7 @@ function sanitize(component) {
     });
     if (Object.keys(filters).length) component.attribute_filters = filters;
     else delete component.attribute_filters;
-    if (/^attr:/.test(component.sort || "") && shown.indexOf(component.sort.slice(5)) < 0) {
+    if ((/^attr:/.test(component.sort || "") && shown.indexOf(component.sort.slice(5)) < 0) || (/^field:/.test(component.sort || "") && fields.indexOf(component.sort.slice(6)) < 0)) {
       component.sort = "last_activity";
       delete component.sort_dir;
     }
@@ -2328,7 +2322,7 @@ function sanitize(component) {
     const widths = {};
     Object.keys(component.column_widths || {}).forEach(function (id) {
       const width = component.column_widths[id];
-      const shownColumn = id === "title" || base.indexOf(id) >= 0 || (id.indexOf("attr:") === 0 && shown.indexOf(id.slice(5)) >= 0);
+      const shownColumn = id === "title" || base.indexOf(id) >= 0 || (id.indexOf("attr:") === 0 && shown.indexOf(id.slice(5)) >= 0) || (id.indexOf("field:") === 0 && fields.indexOf(id.slice(6)) >= 0);
       if (shownColumn && Number.isInteger(width)) widths[id] = Math.min(800, Math.max(60, width));
     });
     if (Object.keys(widths).length) component.column_widths = widths;
@@ -2346,7 +2340,7 @@ function sanitize(component) {
   if (component.measure === LIST_MEASURE) component.measure = "run_count";
   delete component.sort; delete component.source; delete component.columns; delete component.base_columns; delete component.page_size; delete component.in_range;
   delete component.unreplied_only; delete component.item_statuses; delete component.run_statuses; delete component.attribute_filters; delete component.sort_dir;
-  delete component.column_widths; delete component.frozen_columns; delete component.stats;
+  delete component.column_widths; delete component.frozen_columns; delete component.table_fields;
   if (component.presentation === "bar" || component.presentation === "line" || (component.presentation === "table" && !component.list_records)) {
     const allowed = comparableWith(component);
     const seen = {};
@@ -2505,6 +2499,16 @@ $("#d-lsource").onchange = function (event) {
   paintSort();
   schedulePreview();
 };
+/** Fields people added come first. Those a list already shows in a column of its own are left out. */
+function listFieldChoices(picked) {
+  const covered = ["display_name", "id", "channel", "last_activity_at"];
+  const all = ((tableOf(LIST_TABLE) || {}).fields || []).filter(function (field) { return covered.indexOf(field.id) < 0 && field.id.indexOf("attr:") !== 0; });
+  const own = all.filter(function (field) { return !field.system; });
+  const lost = picked.filter(function (id) { return !all.some(function (field) { return field.id === id; }); }).map(function (id) {
+    return fieldOf(LIST_TABLE, id) || { id: id, name: lostName(LIST_TABLE + "/" + id, "字段") };
+  });
+  return lost.concat(own, all.filter(function (field) { return field.system; }));
+}
 let fieldTicket = 0;
 async function paintFields() {
   const section = $("#f-lfields");
@@ -2533,7 +2537,23 @@ async function paintFields() {
           (chosen.indexOf(field.key) >= 0 ? " checked" : "") + ">" + esc(fieldLabel(source, field.key)) + "</label>";
       }).join("");
     }
+    const picked = draftComponent.table_fields || [];
+    html += '<div class="group">会话表的字段</div>' + listFieldChoices(picked).map(function (field) {
+      const on = picked.indexOf(field.id) >= 0;
+      return '<label class="toggle"><input type="checkbox" data-table-field="' + esc(field.id) + '"' + (on ? " checked" : picked.length >= LIST_FIELDS_MAX ? " disabled" : "") + ">" + esc(field.name) + "</label>";
+    }).join("") + '<div><button class="text-link" style="margin:0" data-open-table type="button">打开「会话」表，添加查找引用或公式</button></div>';
     box.innerHTML = html;
+    box.querySelector("[data-open-table]").onclick = function () { openTables(LIST_TABLE); };
+    box.querySelectorAll("input[data-table-field]").forEach(function (input) {
+      input.onchange = function () {
+        const id = input.dataset.tableField;
+        draftComponent.table_fields = (draftComponent.table_fields || []).filter(function (item) { return item !== id; }).concat(input.checked ? id : []);
+        sanitize(draftComponent);
+        render(fields, pending);
+        paintSort();
+        schedulePreview();
+      };
+    });
     box.querySelectorAll("input[data-base]").forEach(function (input) {
       input.onchange = function () {
         const current = shownBase(draftComponent);
@@ -2575,28 +2595,6 @@ async function paintFields() {
   if (ticket !== fieldTicket || !draftComponent || listScope(draftComponent) !== source) return;
   render(orderFields(source, Array.isArray(result) ? result : []), false);
 }
-function paintStats() {
-  const box = $("#d-lstats");
-  if (!draftComponent || draftComponent.presentation !== "list") return;
-  const table = tableOf("work_runs");
-  const fields = table ? table.fields.filter(function (field) { return isNumeric(field); }) : [];
-  const chosen = draftComponent.stats || [];
-  box.innerHTML = fields.length ? fields.map(function (field) {
-    return '<label class="toggle"><input type="checkbox" data-stat="' + esc(field.id) + '"' + (chosen.indexOf(field.id) >= 0 ? " checked" : "") + (chosen.length >= 8 && chosen.indexOf(field.id) < 0 ? " disabled" : "") + ">" + esc(field.name) + "</label>";
-  }).join("") : '<span class="empty">运行表还没有可以统计的数字字段</span>';
-  box.querySelectorAll("input[data-stat]").forEach(function (input) {
-    input.onchange = function () {
-      const next = fields.map(function (field) { return field.id; }).filter(function (id) {
-        if (id === input.dataset.stat) return input.checked;
-        return (draftComponent.stats || []).indexOf(id) >= 0;
-      }).slice(0, 8);
-      if (next.length) draftComponent.stats = next;
-      else delete draftComponent.stats;
-      paintStats();
-      schedulePreview();
-    };
-  });
-}
 function sortChoices(component) {
   const source = listScope(component);
   const base = [
@@ -2612,6 +2610,7 @@ function sortChoices(component) {
   (component.columns || []).forEach(function (key) {
     if (source) base.push(["attr:" + key, fieldLabel(source, key)]);
   });
+  (component.table_fields || []).forEach(function (id) { base.push(["field:" + id, (fieldOf(LIST_TABLE, id) || { name: lostName(LIST_TABLE + "/" + id, "字段") }).name]); });
   return base;
 }
 function paintSort() {

@@ -1,4 +1,4 @@
-import { matches } from "./compute.mjs";
+import { BOARD_FILTERS, matches } from "./compute.mjs";
 import { CellError, isBlank, LinkValue, toText } from "./formula.mjs";
 import { addGrain, BoardError, bucketStart, enumerateBuckets, isoDate, zonedParts } from "./shared.mjs";
 import { cleanFormat } from "./tables.mjs";
@@ -102,7 +102,7 @@ function select(engine, component, filter, range) {
     });
   }
   if (!timeField) notes.push("不按时间筛选");
-  for (const [field, column, label] of [["channel", "source", "渠道"], ["recipe_id", "recipe_id", "链路"]]) {
+  for (const [field, column, label] of BOARD_FILTERS) {
     if (!filter[field]) continue;
     if (table.scope.includes(column)) rows = rows.filter((row) => row.raw[column] === filter[field]);
     else notes.push(`${label}筛选不作用在这个组件上`);

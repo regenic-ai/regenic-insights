@@ -453,6 +453,7 @@ function chooseSource(id) {
   const from = tableOf(id);
   const here = tableOf(openTable);
   fieldDraft.from = id;
+  delete fieldDraft.follow_board;
   fieldDraft.conjunction = "and";
   let pair = null;
   const pointsTo = function (field, tableId) { return (field.type === "link" || field.type === "id") && field.link_table === tableId; };
@@ -557,7 +558,9 @@ function lookupHtml(table, draft, section) {
     section("条件", (draft.where.length > 1 ? '<div class="crow"><select class="select" id="tf-conjunction">' + picks([["and", "所有条件都满足"], ["or", "满足任意一个"]], draft.conjunction || "and") + "</select></div>" : "") + conditions +
       '<button type="button" class="addlink" id="tf-more">＋ 添加条件</button>', "左边是「" + esc(from.name || "") + "」的字段") +
     section("取哪个字段", '<select class="select" id="tf-select">' + fieldPicks(from.fields, draft.select, null, draft.from) + "</select>") +
-    section("怎么汇总", '<select class="select" id="tf-aggregate">' + picks(AGGREGATE_NAMES, draft.aggregate) + "</select>");
+    section("怎么汇总", '<select class="select" id="tf-aggregate">' + picks(AGGREGATE_NAMES, draft.aggregate) + "</select>") +
+    (from.time || (from.scope || []).length ? section("算哪些记录", '<select class="select" id="tf-follow">' + picks([["", "全部记录"], ["board", "只算仪表盘筛选范围内的记录"]], draft.follow_board ? "board" : "") + "</select>" +
+      (draft.follow_board ? '<p class="tnote">在仪表盘上跟着日期、渠道和链路筛选变化。数据表和下面的预览里没有筛选，按全部记录算。</p>' : "")) : "");
 }
 function bindField(table, draft) {
   const again = function () { paintField(); };
@@ -574,6 +577,7 @@ function bindField(table, draft) {
   on("#tf-from", function (value) { chooseSource(value); again(); });
   on("#tf-select", function (value) { chooseSelect(value); again(); });
   on("#tf-aggregate", function (value) { draft.aggregate = value; scheduleFieldPreview(); });
+  on("#tf-follow", function (value) { if (value) draft.follow_board = true; else delete draft.follow_board; again(); });
   on("#tf-conjunction", function (value) { draft.conjunction = value; scheduleFieldPreview(); });
   if ($("#tf-more")) $("#tf-more").onclick = function () {
     draft.where.push({ field_id: tableOf(draft.from).fields[0].id, operator: "==", value: { type: "constant", value: "" } });
@@ -689,7 +693,7 @@ function dropUnfinished(component) {
   if (!component.filter.conditions.length) delete component.filter;
 }
 function sanitizeTable(component) {
-  ["dataset", "measure", "measures", "split", "grain", "list_records", "sort", "sort_dir", "source", "columns", "base_columns", "base_columns_rev", "page_size", "in_range", "unreplied_only", "item_statuses", "run_statuses", "attribute_filters", "column_widths", "frozen_columns", "frozen_columns_rev"].forEach(function (key) { delete component[key]; });
+  ["dataset", "measure", "measures", "split", "grain", "list_records", "sort", "sort_dir", "source", "columns", "base_columns", "base_columns_rev", "page_size", "in_range", "unreplied_only", "item_statuses", "run_statuses", "attribute_filters", "column_widths", "frozen_columns", "frozen_columns_rev", "table_fields"].forEach(function (key) { delete component[key]; });
   const type = component.presentation === "list" ? (component.presentation = "table") : component.presentation;
   const table = tableOf(component.table);
   if (!table) return;

@@ -1,5 +1,6 @@
+import { LIST_TABLE } from "./catalog.mjs";
 import { fieldType, idsToNames } from "./compute.mjs";
-import { CellError, functionList } from "./formula.mjs";
+import { functionList } from "./formula.mjs";
 import { BoardError } from "./shared.mjs";
 import { checkCycle, cleanField, dependents } from "./tables.mjs";
 
@@ -74,18 +75,15 @@ function describe(engine, table, removed) {
       ...(field.link_table ? { link_table: field.link_table } : {}),
       ...(field.format ? { format: field.format } : {}),
       ...(field.type === "formula" ? { expression: idsToNames(field.expression, table, removed) } : {}),
-      ...(field.type === "lookup" ? { from: field.from, select: field.select, conjunction: field.conjunction, where: field.where, aggregate: field.aggregate } : {}),
+      ...(field.type === "lookup" ? { from: field.from, select: field.select, conjunction: field.conjunction, where: field.where, aggregate: field.aggregate, ...(field.follow_board ? { follow_board: true } : {}) } : {}),
     })),
   };
 }
 
 /** `value` is what an editor starts from: the stored content, before it is turned into display text. */
 function cellOf(engine, tableId, row, field) {
-  const value = engine.value(tableId, row, field.id);
-  if (value == null) return null;
-  if (value instanceof CellError) return { error: value.message };
-  if (typeof value === "number") return { number: value };
-  return { text: engine.text(value), ...(row.raw[field.id] != null && !field.read ? { value: row.raw[field.id] } : {}) };
+  const cell = engine.cell(tableId, row, field.id);
+  return cell?.text != null && row.raw[field.id] != null && !field.read ? { ...cell, value: row.raw[field.id] } : cell;
 }
 
 /** Checks an unsaved field and computes it on the first rows, so mistakes show up while typing. */
@@ -113,6 +111,7 @@ function preview(engine, tables, tableId, input) {
 function usesField(component, fieldId) {
   return [
     component.time_field,
+    ...(component.table_fields ?? []),
     ...(component.series ?? []).map((item) => item.field_id),
     ...(component.group_by ?? []).map((item) => item.field_id),
     ...(component.filter?.conditions ?? []).map((item) => item.field_id),
@@ -124,12 +123,13 @@ function usage(data, boards, tableId, fieldId) {
   const fields = dependents(data, tableId, fieldId);
   const lost = [...(fieldId ? [`${tableId}/${fieldId}`] : []), ...fields.map((item) => item.key)];
   const reads = (component) => {
-    if (!component.table) return false;
-    if (!fieldId && component.table === tableId) return true;
-    return lost.some((key) => key.startsWith(`${component.table}/`) && usesField(component, key.slice(component.table.length + 1)));
+    const table = component.presentation === "list" ? LIST_TABLE : component.table;
+    if (!table) return false;
+    if (!fieldId && table === tableId) return true;
+    return lost.some((key) => key.startsWith(`${table}/`) && usesField(component, key.slice(table.length + 1)));
   };
   return {
     fields: fields.map((item) => item.place),
-    components: boards.flatMap((board) => board.components.filter(reads).map((component) => `仪表盘「${board.title}」的「${component.title}」`)),
+    components: boards.flatMap((board) => board.components.filter(reads).map((component) => `仪表盘「${board.title}」的${component.presentation === "list" ? "分页列表" : `「${component.title}」`}`)),
   };
 }

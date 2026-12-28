@@ -295,10 +295,10 @@ function cached(kind, input, compute) {
 
 let kept = { key: "", engine: null };
 
-/** Computed cells stay usable while the records, the definitions and the minute are the same. */
-function engineFor(database, definitions, now, timezone) {
-  const key = `${store.revision}\n${tables.revision}\n${Math.floor(now.getTime() / 60_000)}\n${timezone}`;
-  if (kept.key !== key) kept = { key, engine: createEngine(database, definitions, { now, timezone }) };
+/** Computed cells stay usable while the records, the definitions, the minute and the board filter are the same. */
+function engineFor(database, definitions, now, timezone, board = null) {
+  const key = `${store.revision}\n${tables.revision}\n${Math.floor(now.getTime() / 60_000)}\n${timezone}\n${JSON.stringify(board)}`;
+  if (kept.key !== key) kept = { key, engine: createEngine(database, definitions, { now, timezone, board }) };
   return kept.engine;
 }
 

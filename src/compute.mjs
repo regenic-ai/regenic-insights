@@ -9,6 +9,8 @@ const DIRECTIONS = { inbound: "入站", outbound: "出站" };
 const SCAN_LIMIT = 40_000_000;
 
 export const LOOKUP_OPERATORS = ["==", "!=", ">", ">=", "<", "<=", "intersects", "disjoint", "empty", "non_empty"];
+/** Board filters that also narrow a table: filter name, column of the table's rows, label. */
+export const BOARD_FILTERS = [["channel", "source", "渠道"], ["recipe_id", "recipe_id", "链路"]];
 export const AGGREGATES = ["sum", "average", "max", "min", "counta", "unique_counta", "unique", "raw_value"];
 
 const id = (table) => ({ id: "id", name: "编号", type: "id", link_table: table, read: (raw) => raw.id });
@@ -264,12 +266,15 @@ function plainType(type) {
 
 /**
  * Reads tables and computes cells for one query. Rows and computed cells are kept for the life of the engine,
- * so callers reuse one engine only while the stored data, the table definitions and the minute stay the same.
+ * so callers reuse one engine only while the stored data, the table definitions, the minute and the board filter stay the same.
+ * `board` is `{ from, to, channel, recipe_id }` for lookups that follow the board. Without it they read every record.
  */
-export function createEngine(database, data, { now = new Date(), timezone = "UTC" } = {}) {
+export function createEngine(database, data, { now = new Date(), timezone = "UTC", board = null } = {}) {
   const schema = buildSchema(database, data);
   const removed = data?.removed ?? {};
   const loaded = new Map();
+  const boarded = new Map();
+  const indexes = new Map();
   const lookups = new Map();
   const names = new Map();
   const midnights = new Map();
@@ -277,6 +282,7 @@ export function createEngine(database, data, { now = new Date(), timezone = "UTC
 
   const engine = {
     schema,
+    removed,
     timezone,
     now,
     sourceLabel: (source) => labels.get(source) ?? source ?? null,
@@ -298,6 +304,27 @@ export function createEngine(database, data, { now = new Date(), timezone = "UTC
       const key = range ? `${tableId}\n${range.from}\n${range.to}` : tableId;
       if (!loaded.has(key)) loaded.set(key, load(engine.table(tableId), range));
       return loaded.get(key);
+    },
+    /** Rows inside the board's time range, channel and recipe, as far as the table has them. */
+    boardRows(tableId) {
+      if (!board) return engine.rows(tableId);
+      if (!boarded.has(tableId)) {
+        const table = engine.table(tableId);
+        const wanted = BOARD_FILTERS.filter(([name, column]) => board[name] && table.scope.includes(column));
+        boarded.set(tableId, engine.rows(tableId, table.time ? board : undefined).filter((row) => wanted.every(([name, column]) => row.raw[column] === board[name])));
+      }
+      return boarded.get(tableId);
+    },
+    row(tableId, rowId) {
+      if (!indexes.has(tableId)) indexes.set(tableId, new Map(engine.rows(tableId).map((row) => [row.id, row])));
+      return indexes.get(tableId).get(rowId);
+    },
+    /** A cell the way pages receive it. */
+    cell(tableId, row, fieldId) {
+      const value = engine.value(tableId, row, fieldId);
+      if (value == null) return null;
+      if (value instanceof CellError) return { error: value.message };
+      return typeof value === "number" ? { number: value } : { text: engine.text(value) };
     },
     page(tableId, offset, limit) {
       const table = engine.table(tableId);
@@ -444,8 +471,12 @@ export function createEngine(database, data, { now = new Date(), timezone = "UTC
     return midnights.get(at);
   }
 
+  function sourceRows(field) {
+    return field.follow_board ? engine.boardRows(field.from) : engine.rows(field.from);
+  }
+
   function answer(plan, field, wanted) {
-    let candidates = engine.rows(field.from);
+    let candidates = sourceRows(field);
     if (plan.indexed >= 0) {
       const against = wanted[plan.indexed];
       if (isBlank(against)) return aggregate(field, []);
@@ -482,7 +513,7 @@ export function createEngine(database, data, { now = new Date(), timezone = "UTC
   /** Only narrows the candidates; every condition is still tested on what it returns. */
   function buildIndex(field, fieldId, kind, byDay) {
     const index = new Map();
-    for (const row of engine.rows(field.from)) {
+    for (const row of sourceRows(field)) {
       const value = dayOf(engine.value(field.from, row, fieldId), byDay);
       if (value instanceof CellError) continue;
       for (const item of Array.isArray(value) ? value : [value]) {
