@@ -215,6 +215,35 @@ test("table components count, sum, group, filter and drill down", () => {
     ]) assert.throws(() => validateBoard(board(wrong)), BoardError);
     const saved = validateBoard(board(daily)).components[0];
     assert.deepEqual(validateBoard({ ...board(daily), components: [saved] }).components[0], saved);
+    assert.match(pageHtml(), /groups\.length === 2 && groups\[0\]\.field_id === groups\[1\]\.field_id\) groups\.pop\(\)/);
+    assert.match(pageHtml(), /other\.field_id === field\.id/);
+  });
+});
+
+test("a table grouped twice says when it leaves rows out, and keeps the latest days", () => {
+  withTables(({ store, tables }) => {
+    let seq = 0;
+    for (let day = 1; day <= 30; day += 1) {
+      for (let recipe = 0; recipe < 5; recipe += 1) {
+        const at = `2026-11-${String(day).padStart(2, "0")}T01:00:00.000Z`;
+        store.apply({ seq: String(++seq), kind: "work_run", op: "upsert", record_id: `r${seq}`, at, record: { recipe_id: `recipe-${recipe}`, status: "completed", created_at: at, updated_at: at } });
+      }
+    }
+    const ask = (group_by) => queryBoard(store.database, {
+      id: "b", title: "表", builtin: false,
+      filter: { range: { kind: "absolute", from: "2026-11-01", to: "2026-12-01" }, timezone: "UTC" },
+      components: [{ id: "c", title: "组件", table: "work_runs", presentation: "table", count_all: true, group_by }],
+      layout: [{ component_id: "c", x: 0, y: 0, w: 6, h: 4 }],
+    }, new Date("2026-12-01T00:00:00.000Z"), tables.data).components[0].result;
+    const byDay = ask([{ field_id: "created_at", grain: "day" }, { field_id: "recipe_id" }]);
+    assert.equal(byDay.rows.length, 100);
+    assert.equal(byDay.rows[0].label, "2026-11-11 / recipe-0");
+    assert.equal(byDay.rows.at(-1).label, "2026-11-30 / recipe-4");
+    assert.equal(byDay.rows.reduce((sum, row) => sum + row.value, 0), 100);
+    assert.match(byDay.note, /共 150 行，只显示最近 100 行/);
+    const newestFirst = ask([{ field_id: "created_at", grain: "day", sort: { type: "group", order: "desc" } }, { field_id: "recipe_id" }]);
+    assert.equal(newestFirst.rows[0].label, "2026-11-30 / recipe-0");
+    assert.match(newestFirst.note, /只显示前 100 行/);
   });
 });
 

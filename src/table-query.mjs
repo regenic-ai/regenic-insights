@@ -22,6 +22,7 @@ const OPERATORS = {
 };
 const MAX_CONDITIONS = 10;
 const MAX_GROUPS = 400;
+const MAX_ROWS = 100;
 const EMPTY_KEY = "(空)";
 const ERROR_KEY = "(算不出)";
 
@@ -257,9 +258,12 @@ function arrange(engine, component, filter, range) {
   if (!second) return base;
   base.groupLabel += ` / ${engine.field(table.id, second.field_id).name}`;
   if (wide) {
-    base.groups = outer.items.flatMap((group) => split(engine, table.id, second, group.records, columns, { range, timeField: "", limit: 20 }).items
-      .map((item) => ({ key: JSON.stringify([group.key, item.key]), label: `${group.label} / ${item.label}`, records: item.records })))
-      .slice(0, 100);
+    const lines = outer.items.flatMap((group) => split(engine, table.id, second, group.records, columns, { range, timeField: "", limit: 20 }).items
+      .map((item) => ({ key: JSON.stringify([group.key, item.key]), label: `${group.label} / ${item.label}`, records: item.records })));
+    // A timeline runs from the oldest group, so the rows left out are the oldest ones. Otherwise they are the smallest.
+    const dated = outer.timeline && (first.sort?.order ?? "asc") === "asc";
+    base.groups = lines.length <= MAX_ROWS ? lines : dated ? lines.slice(-MAX_ROWS) : lines.slice(0, MAX_ROWS);
+    if (lines.length > MAX_ROWS) base.note = [base.note, `共 ${lines.length.toLocaleString("zh-CN")} 行，只显示${dated ? "最近" : "前"} ${MAX_ROWS} 行。`].filter(Boolean).join(" ");
     return base;
   }
   // Second-level groups are chosen once for the whole chart, so a colour means the same thing in every column.

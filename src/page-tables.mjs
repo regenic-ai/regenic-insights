@@ -708,6 +708,7 @@ function sanitizeTable(component) {
       const plain = groupPicks(table).filter(function (field) { return field.result === "text"; })[0] || table.fields[0];
       groups.push({ field_id: ((type === "bar" || type === "line") && dated ? dated : plain).id });
     }
+    if (groups.length === 2 && groups[0].field_id === groups[1].field_id) groups.pop();
     if (type !== "table" && groups.length === 2 && (component.series || []).length > 1) component.series = component.series.slice(0, 1);
     groups.forEach(function (group) {
       if (!isDated(fieldOf(table.id, group.field_id))) delete group.grain;
@@ -751,7 +752,8 @@ function paintTableDrawer() {
       const second = type !== "pie" && (type === "table" || series.length < 2);
       html += section("分组", groups.map(function (group, index) {
         const dated = isDated(fieldOf(table.id, group.field_id));
-        return '<div class="crow" data-group="' + index + '"><select class="select" data-field>' + fieldPicks(groupPicks(table), group.field_id, null, table.id) + "</select>" +
+        const choices = groupPicks(table).filter(function (field) { return field.id === group.field_id || !groups.some(function (other) { return other.field_id === field.id; }); });
+        return '<div class="crow" data-group="' + index + '"><select class="select" data-field>' + fieldPicks(choices, group.field_id, null, table.id) + "</select>" +
           (dated ? '<select class="select narrow" data-grain>' + picks([["day", "按日"], ["week", "按周"], ["month", "按月"]], group.grain || "day") + "</select>" : "") +
           (index === 0 ? '<select class="select" data-sort>' + picks(SORT_NAMES, group.sort ? group.sort.type + "/" + group.sort.order : "") + "</select>" : "") +
           (index > 0 ? '<button type="button" data-drop title="移除">' + ICON.close + "</button>" : "") + "</div>";
