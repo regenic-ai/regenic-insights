@@ -520,7 +520,7 @@ function paintField() {
   const section = function (label, body, hint) { return '<div class="section"><div class="label">' + label + (hint ? '<span class="hint">' + hint + "</span>" : "") + "</div>" + body + "</div>"; };
   let html = section("字段名", '<input class="text" id="tf-name" maxlength="60" value="' + esc(draft.name) + '">') +
     section("类型", '<select class="select" id="tf-type">' + picks(kinds.map(function (kind) { return [kind, FIELD_KINDS[kind][0]]; }), draft.type) + "</select>" + (changed ? '<p class="tnote">' + (computed ? "这一列会改为自动计算，手填的内容会清空。" : "能转换的内容会保留，转换不了的会清空。") + "保存后可以撤销。</p>" : ""));
-  if (draft.type === "select") html += section("选项", '<textarea class="area" id="tf-options">' + esc((draft.options || []).join("\n")) + "</textarea>", changed ? "一行一个，留空就用现有内容" : "一行一个");
+  if (draft.type === "select") html += section("选项", '<textarea class="area" id="tf-options">' + esc((draft.options || []).join("\n")) + "</textarea>", changed ? "一行一个，留空就用现有内容" : saved ? "一行一个，直接改字就是改名" : "一行一个");
   if (draft.type === "link") {
     html += section("关联到", '<select class="select" id="tf-link"><option value="">请选择</option>' + tablePicks(draft.link_table || "") + "</select>");
   }
@@ -622,14 +622,14 @@ function bindField(table, draft) {
     });
   };
   const save = async function () {
-    const saved = await api("/api/tables/" + table.id + "/fields" + (draft.id ? "/" + encodeURIComponent(draft.id) : ""), draft.id ? "PUT" : "POST", draft);
+    const saved = await api(zoned("/api/tables/" + table.id + "/fields" + (draft.id ? "/" + encodeURIComponent(draft.id) : "")), draft.id ? "PUT" : "POST", draft);
     if (saved.error) { $("#tf-error").textContent = saved.error; return; }
     fieldDraft = null;
     $("#t-field").hidden = true;
     await refreshTables();
     const head = $("#t-grid").querySelector('[data-field="' + saved.id + '"]');
     if (head) head.scrollIntoView({ block: "nearest", inline: "nearest" });
-    if (saved.undo) toastUndo(saved.lost ? "已修改，" + saved.lost + " 格内容转换不了，已清空" : "已修改「" + draft.name.trim() + "」", saved.undo);
+    if (saved.undo) toastUndo(saved.lost ? "已修改，" + saved.lost + " 格内容对不上，已清空" : "已修改「" + draft.name.trim() + "」", saved.undo);
   };
   $("#tf-save").onclick = function () {
     const before = draft.id && fieldOf(table.id, draft.id);

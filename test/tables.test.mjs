@@ -7,6 +7,7 @@ import { createEngine } from "../src/compute.mjs";
 import { CellError, parseFormula, rewriteRefs, runFormula } from "../src/formula.mjs";
 import { builtinBoards, openBoards } from "../src/boards.mjs";
 import { hasCostField, priceTables, readPrices } from "../src/prices.mjs";
+import { pageHtml } from "../src/page.mjs";
 import { BoardError, queryBoard, queryDetail, validateBoard } from "../src/query.mjs";
 import { openStore } from "../src/store.mjs";
 import { handleTables } from "../src/tables-api.mjs";
@@ -36,6 +37,11 @@ test("formulas follow the usual order of operations and read cells", () => {
   assert.equal(evaluate("1 < 2 && 2 < 1 || 3 != 4"), true);
   assert.equal(evaluate("ROUND(1.005, 2)"), 1.01);
   assert.equal(evaluate("ROUND(-2.5, 0)"), -3);
+  assert.equal(evaluate("ROUNDUP(20000000, 0)"), 20_000_000);
+  assert.equal(evaluate("ROUNDUP(200000, 2)"), 200_000);
+  assert.equal(evaluate("ROUNDUP((0.1 + 0.2) * 10, 0)"), 3);
+  assert.equal(evaluate("ROUNDUP(123456789.001, 2)"), 123_456_789.01);
+  assert.equal(evaluate("ROUNDDOWN(1.999, 2)"), 1.99);
   assert.equal(evaluate("MEDIAN(3, 1, 2, 10)"), 2.5);
   assert.equal(evaluate("SUM([list], 1)", { list: [1, 2, 3] }), 7);
 });
@@ -234,6 +240,61 @@ test("deleting says first what stops working, and unsaved fields can be tried fi
     assert.equal(page.total, 4);
     assert.equal(page.rows.length, 2);
     assert.equal(call("GET", "/api/tables/recipes/options?search=规则").options[0].text, "规则一");
+  });
+});
+
+test("renaming an option keeps its cells, and removing one can be undone", () => {
+  withTables(({ tables, engine }) => {
+    const { id } = tables.createTable("状态");
+    const call = (method, path, body) => handleTables({ method, url: new URL(`http://x${path}`), body, tables, engine, boards: [] });
+    const field = { name: "选", type: "select", options: ["进行中", "完成"] };
+    const select = call("POST", `/api/tables/${id}/fields`, field).id;
+    for (const option of ["进行中", "完成", null]) tables.addRow(id, { [select]: option });
+    const cells = () => tables.data.tables[0].rows.map((row) => row.cells[select]);
+    const save = (options) => call("PUT", `/api/tables/${id}/fields/${select}`, { ...field, options });
+    assert.equal(save(["处理中", "完成"]).undo, undefined);
+    assert.deepEqual(cells(), ["处理中", "完成", undefined]);
+    save(["完成", "处理中", "新的"]);
+    assert.deepEqual(cells(), ["处理中", "完成", undefined]);
+    const removed = save(["完成", "新的"]);
+    assert.deepEqual([removed.lost, cells()], [1, [undefined, "完成", undefined]]);
+    call("POST", "/api/tables/undo", { token: removed.undo });
+    assert.deepEqual(cells(), ["处理中", "完成", undefined]);
+  });
+});
+
+test("a date matches every moment of that day, from either side of a lookup", () => {
+  withTables(({ store, tables }) => {
+    seed(store);
+    const engine = () => createEngine(store.database, tables.data, { now, timezone: "Asia/Shanghai" });
+    store.apply({ seq: "99", kind: "work_run", op: "upsert", record_id: "late", at: "2026-12-01T00:00:00.000Z", record: { recipe_id: "recipe-1", status: "completed", created_at: "2026-12-02T23:00:00.000Z", updated_at: "2026-12-02T23:00:00.000Z" } });
+    const { id, fields: [, rate] } = tables.createTable("每日");
+    const day = add(tables, engine, id, { name: "日期", type: "date" });
+    for (const [date, value] of [["2026-12-01", 5], ["2026-12-03", 7]]) tables.addRow(id, { [day]: date, [rate.id]: value });
+    const count = (operator) => add(tables, engine, id, { name: `次数${operator}`, type: "lookup", from: "work_runs", select: "id", where: [{ field_id: "created_at", operator, value: { type: "field_ref", field_id: day } }], aggregate: "counta" });
+    const [same, until] = [count("=="), count("<=")];
+    const own = add(tables, engine, "work_runs", { name: "当日", type: "lookup", from: id, select: rate.id, where: [{ field_id: day, operator: "==", value: { type: "field_ref", field_id: "created_at" } }], aggregate: "sum" });
+    const read = engine();
+    // 23:00 UTC on the 2nd is already the 3rd in Shanghai.
+    assert.deepEqual(read.rows(id).map((row) => [read.value(id, row, same), read.value(id, row, until)]), [[2, 2], [1, 5]]);
+    assert.deepEqual(Object.fromEntries(read.rows("work_runs").map((row) => [row.id, read.value("work_runs", row, own)])), { r1: 5, r2: 5, r3: null, r4: null, late: 7 });
+  });
+});
+
+test("converting a computed time uses the time zone of the page", () => {
+  withTables(({ store, tables }) => {
+    seed(store);
+    const { id } = tables.createTable("时间");
+    const call = (method, path, body) => {
+      const url = new URL(`http://x${path}`);
+      return handleTables({ method, url, body, tables, engine: () => createEngine(store.database, tables.data, { now, timezone: url.searchParams.get("timezone") || "UTC" }), boards: [] });
+    };
+    const field = { name: "最近", type: "formula", expression: 'TODAY()' };
+    const made = call("POST", `/api/tables/${id}/fields`, field).id;
+    tables.addRow(id, {});
+    call("PUT", `/api/tables/${id}/fields/${made}?timezone=Asia%2FShanghai`, { ...field, type: "date" });
+    assert.equal(tables.data.tables[0].rows[0].cells[made], "2026-12-03");
+    assert.match(pageHtml(), /api\(zoned\("\/api\/tables\/" \+ table\.id \+ "\/fields"/);
   });
 });
 

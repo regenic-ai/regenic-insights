@@ -299,16 +299,26 @@ export function openTables(path, { initial = () => null } = {}) {
         });
         return { id: field.id, undo, lost: STORED_TYPES.includes(old.type) ? cells.filter((cell) => kept.get(cell.rowId) == null).length : 0 };
       }
-      return commit((next) => {
+      // Editing an option in place renames it, and cells follow. Cells whose option is gone are cleared, which can be undone.
+      const choices = field.type === "select" && !isNew ? new Map(old.options.map((option, at) => {
+        if (field.options.includes(option)) return [option, option];
+        const renamed = field.options.length === old.options.length && !old.options.includes(field.options[at]);
+        return [option, renamed ? field.options[at] : null];
+      })) : null;
+      const lost = choices ? own(tableId).rows.filter((row) => row.cells[field.id] != null && choices.get(row.cells[field.id]) == null).length : 0;
+      const change = (next) => {
         const target = table.system ? (next.system[tableId] ??= []) : tableIn(next, tableId).fields;
         const at = target.findIndex((item) => item.id === field.id);
         if (at < 0) target.push(field);
         else target[at] = field;
-        if (field.type === "select" && !isNew) {
-          for (const row of tableIn(next, tableId).rows) if (row.cells[field.id] != null && !field.options.includes(row.cells[field.id])) delete row.cells[field.id];
+        for (const row of choices ? tableIn(next, tableId).rows : []) {
+          const option = choices.get(row.cells[field.id]);
+          if (option == null) delete row.cells[field.id];
+          else row.cells[field.id] = option;
         }
         return field;
-      });
+      };
+      return lost ? { id: field.id, undo: commitUndoable(change), lost } : commit(change);
     },
     removeField(tableId, fieldId, schema) {
       const table = schema.get(tableId);

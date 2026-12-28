@@ -1,4 +1,4 @@
-import { CellError, dateText, equals, formulaRefs, formulaType, isBlank, LinkValue, matchKeys, order, parseFormula, rewriteRefs, runFormula, scalar, toDate, toText } from "./formula.mjs";
+import { CellError, dateText, equals, formulaRefs, formulaType, isBlank, LinkValue, matchKeys, midnight, order, parseFormula, rewriteRefs, runFormula, scalar, toDate, toText } from "./formula.mjs";
 import { BoardError } from "./shared.mjs";
 
 const RUN_STATUS = { running: "运行中", waiting_human: "等人工", completed: "成功", failed: "失败", cancelled: "已取消" };
@@ -272,6 +272,7 @@ export function createEngine(database, data, { now = new Date(), timezone = "UTC
   const loaded = new Map();
   const lookups = new Map();
   const names = new Map();
+  const midnights = new Map();
   const labels = new Map(database.prepare(`SELECT source, label FROM source_names`).all().map((row) => [row.source, row.label || row.source]));
 
   const engine = {
@@ -404,7 +405,7 @@ export function createEngine(database, data, { now = new Date(), timezone = "UTC
   function lookup(tableId, row, field) {
     const plan = lookupPlan(tableId, field);
     if (plan instanceof CellError) return plan;
-    const wanted = field.where.map((condition) => (condition.value?.type === "field_ref" ? engine.value(tableId, row, condition.value.field_id) : condition.value?.value));
+    const wanted = field.where.map((condition, at) => (condition.value?.type === "field_ref" ? dayOf(engine.value(tableId, row, condition.value.field_id), plan.days[at]) : condition.value?.value));
     const failed = wanted.find((value) => value instanceof CellError);
     if (failed) return failed;
     const key = JSON.stringify(wanted.map((value) => (value instanceof LinkValue ? [value.table, value.id] : value ?? null)));
@@ -420,9 +421,27 @@ export function createEngine(database, data, { now = new Date(), timezone = "UTC
       const source = schema.get(field.from);
       const lost = [field.select, ...field.where.map((condition) => condition.field_id)].find((fieldId) => !source?.byId.has(fieldId));
       const indexed = field.conjunction === "or" ? -1 : field.where.findIndex((condition) => condition.operator === "==" && condition.value?.type === "field_ref");
-      lookups.set(key, lost === undefined ? { answers: new Map(), indexed, index: null, scanned: 0 } : missing(field.from, lost));
+      lookups.set(key, lost === undefined ? { answers: new Map(), indexed, index: null, scanned: 0, days: daysIn(tableId, field) } : missing(field.from, lost));
     }
     return lookups.get(key);
+  }
+
+  /** Conditions where one side is a date without a time. The other side is then compared by its day as well. */
+  function daysIn(tableId, field) {
+    const isDay = (table, fieldId) => {
+      const found = schema.get(table)?.byId.get(fieldId);
+      return found?.type === "date" || (found?.type === "lookup" && !["counta", "unique_counta"].includes(found.aggregate) && isDay(found.from, found.select));
+    };
+    return field.where.map((condition) => condition.value?.type === "field_ref" && (isDay(field.from, condition.field_id) || isDay(tableId, condition.value.field_id)));
+  }
+
+  function dayOf(value, wanted) {
+    if (!wanted) return value;
+    if (Array.isArray(value)) return value.map((item) => dayOf(item, true));
+    if (!(value instanceof Date)) return value;
+    const at = value.getTime();
+    if (!midnights.has(at)) midnights.set(at, midnight(value, timezone));
+    return midnights.get(at);
   }
 
   function answer(plan, field, wanted) {
@@ -433,7 +452,7 @@ export function createEngine(database, data, { now = new Date(), timezone = "UTC
       // A link is matched by id against links to the same table and by its text against everything else.
       const kind = against instanceof LinkValue ? `link:${against.table}` : against instanceof Date ? "date" : "text";
       plan.index ??= new Map();
-      if (!plan.index.has(kind)) plan.index.set(kind, buildIndex(field, field.where[plan.indexed].field_id, kind));
+      if (!plan.index.has(kind)) plan.index.set(kind, buildIndex(field, field.where[plan.indexed].field_id, kind, plan.days[plan.indexed]));
       const index = plan.index.get(kind);
       candidates = index.get(indexKey(kind, against)) ?? [];
       if (against instanceof LinkValue) candidates = candidates.concat(index.get(indexKey("text", against)) ?? []);
@@ -442,7 +461,7 @@ export function createEngine(database, data, { now = new Date(), timezone = "UTC
     if (plan.scanned > SCAN_LIMIT) throw new BoardError(`查找引用「${field.name}」要比对的数据太多，请用「所有条件都满足」，并至少有一个「等于」条件`);
     const every = field.conjunction !== "or";
     const matched = candidates.filter((candidate) => {
-      const test = (condition, at) => matches(engine.value(field.from, candidate, condition.field_id), condition.operator, wanted[at], timezone);
+      const test = (condition, at) => matches(dayOf(engine.value(field.from, candidate, condition.field_id), plan.days[at]), condition.operator, wanted[at], timezone);
       return every ? field.where.every(test) : field.where.some(test);
     });
     return aggregate(field, matched);
@@ -461,10 +480,10 @@ export function createEngine(database, data, { now = new Date(), timezone = "UTC
   }
 
   /** Only narrows the candidates; every condition is still tested on what it returns. */
-  function buildIndex(field, fieldId, kind) {
+  function buildIndex(field, fieldId, kind, byDay) {
     const index = new Map();
     for (const row of engine.rows(field.from)) {
-      const value = engine.value(field.from, row, fieldId);
+      const value = dayOf(engine.value(field.from, row, fieldId), byDay);
       if (value instanceof CellError) continue;
       for (const item of Array.isArray(value) ? value : [value]) {
         if (isBlank(item)) continue;

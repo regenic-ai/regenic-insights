@@ -301,13 +301,15 @@ const onNumber = (compute) => (args) => {
 };
 const rounded = (how) => onNumber((value, digits = 0) => {
   const scale = 10 ** Math.max(-9, Math.min(9, Math.trunc(digits)));
-  return (Math.sign(value) * how(Math.abs(value) * scale * (1 + Number.EPSILON))) / scale;
+  const scaled = Math.abs(value) * scale;
+  // Fifteen digits drop the noise of binary fractions, so 1.005 rounds as written and a whole number stays itself.
+  return (Math.sign(value) * how(scaled < 1e15 ? Number(scaled.toPrecision(15)) : scaled)) / scale;
 });
 const datePart = (name) => (args, context) => {
   const date = toDate(args[0], context.timezone);
   return date ? Number(zonedParts(date, context.timezone)[name]) : null;
 };
-const midnight = (date, timezone) => {
+export const midnight = (date, timezone) => {
   const parts = zonedParts(date, timezone);
   return new Date(utcFromZoned(Number(parts.year), Number(parts.month), Number(parts.day), timezone));
 };
@@ -396,7 +398,7 @@ const FUNCTIONS = {
   },
   COUNTA: { args: [1, MANY], usage: "COUNTA([字段1], [字段2], …)", note: "不为空的个数", type: "number", run: (args) => flat(args).filter((value) => !isBlank(value)).length },
   ROUND: { args: [1, 2], usage: "ROUND(数字, 小数位)", note: "四舍五入", type: "number", run: rounded(Math.round) },
-  ROUNDUP: { args: [1, 2], usage: "ROUNDUP(数字, 小数位)", note: "向上取", type: "number", run: rounded((value) => Math.ceil(value - 1e-9)) },
+  ROUNDUP: { args: [1, 2], usage: "ROUNDUP(数字, 小数位)", note: "向上取", type: "number", run: rounded(Math.ceil) },
   ROUNDDOWN: { args: [1, 2], usage: "ROUNDDOWN(数字, 小数位)", note: "向下取", type: "number", run: rounded(Math.floor) },
   INT: { args: [1, 1], usage: "INT(数字)", note: "取整", type: "number", run: onNumber(Math.floor) },
   ABS: { args: [1, 1], usage: "ABS(数字)", note: "绝对值", type: "number", run: onNumber(Math.abs) },
