@@ -1274,6 +1274,8 @@ function lineHtml(component, series) {
 }
 
 function donutHtml(component, buckets) {
+  // A slice is a share of the total, which a value below zero cannot be.
+  if (buckets.some(function (bucket) { return bucket.value < 0; })) return blank("饼图不能显示负数，请改用柱状图或表格");
   const total = buckets.reduce(function (sum, bucket) { return sum + (bucket.value || 0); }, 0);
   if (!total) return blank("这段时间没有数据");
   let cursor = 0;

@@ -92,6 +92,7 @@ test("dates count calendar days in the board time zone", () => {
   // Bars below zero are drawn by their size; a stacked chart draws them side by side.
   assert.match(pageHtml(), /Math\.abs\(item\.value \|\| 0\) > max/);
   assert.match(pageHtml(), /const stacked = \(component\.stacked \|\| stacksTokens\(buckets\)\) && !belowZero;/);
+  assert.match(pageHtml(), /饼图不能显示负数，请改用柱状图或表格/);
 });
 
 test("mistakes are explained, and cross-table syntax points to lookups", () => {
