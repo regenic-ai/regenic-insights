@@ -495,7 +495,8 @@ function arithmetic(op, left, right, timezone) {
     if (isBlank(one) || isBlank(two)) return null;
     if (op === "-" && one instanceof Date && two instanceof Date) return (one - two) / DAY;
     if (one instanceof Date && !(two instanceof Date) && (op === "+" || op === "-")) {
-      return new Date(one.getTime() + (op === "+" ? 1 : -1) * toNumber(two) * DAY);
+      const days = toNumber(two);
+      return days == null ? null : shiftDays(one, (op === "+" ? 1 : -1) * days, timezone);
     }
     throw new CellError("日期只能相减，或加减天数");
   }
@@ -508,6 +509,25 @@ function arithmetic(op, left, right, timezone) {
   if (op === "*") return a * b;
   if (b === 0) throw new CellError("除数是 0");
   return op === "/" ? a / b : a % b;
+}
+
+/**
+ * Moves a date by calendar days in the time zone, keeping its time of day, so a day with 23 or 25 hours still counts as one.
+ * A fraction of a day moves by that many hours; a time the clocks skip over moves forward by the jump.
+ */
+function shiftDays(date, days, timezone) {
+  const whole = Math.trunc(days);
+  const parts = zonedParts(date, timezone);
+  const target = addDays(Number(parts.year), Number(parts.month), Number(parts.day), whole);
+  const wanted = Date.UTC(target.year, target.month - 1, target.day, Number(parts.hour), Number(parts.minute), Number(parts.second), date.getUTCMilliseconds());
+  let utc = wanted;
+  for (let attempt = 0; attempt < 4; attempt += 1) {
+    const at = zonedParts(new Date(utc), timezone);
+    const wall = Date.UTC(Number(at.year), Number(at.month) - 1, Number(at.day), Number(at.hour), Number(at.minute), Number(at.second), new Date(utc).getUTCMilliseconds());
+    if (wall === wanted) break;
+    utc += wanted - wall;
+  }
+  return new Date(utc + (days - whole) * DAY);
 }
 
 export function runFormula(tree, context) {

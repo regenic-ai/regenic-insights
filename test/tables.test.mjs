@@ -64,6 +64,13 @@ test("dates count calendar days in the board time zone", () => {
   assert.equal(evaluate('DAYS("2026-03-09", "2026-03-07")', {}, "America/New_York"), 2);
   assert.equal(evaluate("WEEKDAY(TODAY())"), 4);
   assert.equal(evaluate("[a] - [b]", { a: late, b: new Date("2026-12-01T05:00:00.000Z") }), 1.5);
+  // Days the clocks change are still one day: 2026-11-01 has 25 hours in New York, 2026-03-08 has 23.
+  const york = (source) => evaluate(source, {}, "America/New_York");
+  assert.deepEqual(["DAY(DATE(2026,11,1)+1)", "DAY(DATE(2026,11,2)-1)", "DAY(DATE(2026,3,8)+1)", "DAYS(DATE(2026,11,1)+1, DATE(2026,11,1))"].map(york), [2, 1, 9, 1]);
+  assert.equal(york("DAY(DATE(2026,3,8)+0.5)"), 8);
+  // The time of day stays, also for a moment on the 25-hour day.
+  const evening = { a: new Date("2026-11-02T01:30:00.000Z") };
+  assert.deepEqual(["DAY([a]+1)", "HOUR([a]+1)", "DAY([a]-1)", "HOUR([a]-1)"].map((source) => evaluate(source, evening, "America/New_York")), [2, 20, 31, 20]);
 });
 
 test("mistakes are explained, and cross-table syntax points to lookups", () => {
