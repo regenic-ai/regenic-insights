@@ -120,7 +120,7 @@ const server = createServer(async (request, response) => {
         send(response, 404, { error: "仪表盘不存在" });
         return;
       }
-      send(response, 200, cached("list", [board, body], () => queryList(store.database, board, body)));
+      send(response, 200, cached("list", [board, body, tables.revision], () => queryList(store.database, board, body, new Date(), tables.data, engineFor)));
       return;
     }
     if (request.method === "GET" && url.pathname === "/api/attributes") {

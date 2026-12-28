@@ -20,6 +20,7 @@ import {
 } from "./catalog.mjs";
 import { addDays, addGrain, BoardError, bucketStart, enumerateBuckets, isoDate, nearestRank, resolveRange, utcFromZoned, zonedParts } from "./shared.mjs";
 import { createEngine } from "./compute.mjs";
+import { CellError } from "./formula.mjs";
 import { locateTableRows, normalizeTableComponent, queryTableComponent } from "./table-query.mjs";
 
 export { BoardError, nearestRank, resolveRange };
@@ -176,12 +177,14 @@ export function recipeSummary(database, recipeId, timezone, now = new Date()) {
   };
 }
 
-export function queryList(database, board, body, now = new Date()) {
+export function queryList(database, board, body, now = new Date(), definitions, engineFor = defaultEngine) {
   const valid = validateBoard(board, database);
   const component = valid.components.find((item) => item.id === body.component_id);
   if (!component) throw new BoardError("组件不存在", 404);
   if (component.presentation !== "list") throw new BoardError("这个组件不是分页列表");
-  return listPage(database, component, valid.filter, now, body.offset, columnFilters(body.filters));
+  const range = resolveRange(valid.filter, now);
+  const engine = lazyEngine(database, definitions, now, range.timezone, engineFor);
+  return listPage(database, component, valid.filter, now, body.offset, columnFilters(body.filters), engine);
 }
 
 function columnFilters(raw) {
@@ -197,7 +200,7 @@ function columnFilters(raw) {
   };
 }
 
-function listPage(database, component, filter, now, offset, filters = {}) {
+function listPage(database, component, filter, now, offset, filters = {}, engine) {
   const query = listQuery(component, filter, now, filters, database);
   const total = database.prepare(`SELECT COUNT(*) AS total ${query.from}`).get(...query.params).total;
   const size = component.page_size || LIST_PAGE;
@@ -219,8 +222,56 @@ function listPage(database, component, filter, now, offset, filters = {}) {
     offset: start,
     limit: size,
     fields: attributeFields(database, listSource(component, filter)),
-    rows: rows.map(listRow),
+    rows: withStats(rows.map(listRow), component, filter, resolveRange(filter, now), engine),
+    ...(component.stats?.length ? { stat_fields: statFields(component, engine) } : {}),
   };
+}
+
+/** Sums the chosen run fields for each conversation on this page, over the same runs as the token columns. */
+function withStats(rows, component, filter, range, engine) {
+  if (!component.stats?.length || !engine) return rows;
+  const fields = statFields(component, engine);
+  const grouped = new Map();
+  for (const run of engine().rows("work_runs", range)) {
+    if (filter.recipe_id && run.raw.recipe_id !== filter.recipe_id) continue;
+    const thread = run.raw.thread_id;
+    if (!thread) continue;
+    if (!grouped.has(thread)) grouped.set(thread, []);
+    grouped.get(thread).push(run);
+  }
+  for (const row of rows) {
+    const runs = grouped.get(row.record_id) ?? [];
+    row.stats = {};
+    for (const field of fields) {
+      let sum = null;
+      let failed = false;
+      for (const run of runs) {
+        const value = engine().value("work_runs", run, field.id);
+        if (value instanceof CellError) { failed = true; break; }
+        const number = listNumber(value);
+        if (number == null) continue;
+        sum = (sum ?? 0) + number;
+      }
+      row.stats[field.id] = failed ? null : sum;
+      if (failed) row.stats_failed = { ...(row.stats_failed ?? {}), [field.id]: true };
+    }
+  }
+  return rows;
+}
+
+function statFields(component, engine) {
+  if (!engine) return (component.stats ?? []).map((id) => ({ id, name: "字段", format: null }));
+  const table = engine().table("work_runs");
+  return component.stats.map((id) => {
+    const field = table.byId.get(id);
+    return { id, name: field?.name ?? "字段已删除", format: field?.format ?? null };
+  });
+}
+
+function listNumber(value) {
+  if (typeof value === "number" && Number.isFinite(value)) return value;
+  if (typeof value === "boolean") return value ? 1 : 0;
+  return null;
 }
 
 /** Every recipe the board can filter by: named ones, plus ids still on runs after the recipe is gone. */
@@ -472,7 +523,7 @@ function queryComponent(database, component, filter, now, listView, engine) {
   if (component.table) return queryTableComponent(engine(), component, filter, resolveRange(filter, now));
   if (component.presentation === "list") {
     const view = listView && typeof listView === "object" ? listView : {};
-    return listPage(database, component, filter, now, view.offset, columnFilters(view.filters));
+    return listPage(database, component, filter, now, view.offset, columnFilters(view.filters), engine);
   }
   const selected = selectCohort(database, component, filter, now);
   const note = selected.notes.join(" ");
@@ -932,6 +983,9 @@ function validateComponent(component, seen) {
     if (component.frozen_columns != null && !(Number.isInteger(component.frozen_columns) && component.frozen_columns >= 0 && component.frozen_columns <= LIST_FROZEN_MAX)) {
       throw new BoardError("分页列表的冻结列数不合法");
     }
+    if (component.stats != null && (!Array.isArray(component.stats) || component.stats.length > 8 || component.stats.some((id) => typeof id !== "string" || !id || id.length > 200) || new Set(component.stats).size !== component.stats.length)) {
+      throw new BoardError("分页列表最多统计 8 个字段");
+    }
     return;
   }
   if (!MEASURES[component.dataset]?.includes(component.measure)) throw new BoardError("指标不属于这个数据集");
@@ -1322,6 +1376,7 @@ function normalizeComponent(component, filter = {}, database) {
           ...(component.item_statuses?.length ? { item_statuses: pickStatuses(component.item_statuses, LIST_ITEM_STATUSES) } : {}),
           ...(component.run_statuses?.length ? { run_statuses: pickStatuses(component.run_statuses, LIST_RUN_STATUSES) } : {}),
           ...(component.unreplied_only ? { unreplied_only: true } : {}),
+          ...(component.stats?.length ? { stats: component.stats } : {}),
           ...keptAttributeFilters(component),
           ...keptColumnWidths(component),
           ...keptFrozenColumns(component, filter, database),

@@ -416,6 +416,7 @@ ${tablesCss}  .toast { position: fixed; left: 50%; bottom: 24px; transform: tran
     </div>
     <div class="section" id="f-lsource"><label for="d-lsource">渠道</label><select class="select" id="d-lsource"></select></div>
     <div class="section" id="f-lfields"><div class="label">显示的列<span class="hint">会话名称始终显示</span></div><div class="checks" id="d-lfields"></div></div>
+    <div class="section" id="f-lstats"><div class="label">统计<span class="hint">这条会话下各次运行的合计</span></div><div class="checks" id="d-lstats"></div></div>
     <div class="section" id="f-lsort"><div class="label">排序<span class="hint">也可以直接点表头</span></div>
       <div style="display:flex; gap:8px"><select class="select" id="d-lsort" style="flex:1"></select><div class="seg" id="d-ldir"><button type="button" data-v="asc">升序</button><button type="button" data-v="desc">降序</button></div></div>
     </div>
@@ -1406,7 +1407,22 @@ function listColumns(component, data) {
   });
   const source = base.filter(function (column) { return column.key === "source"; });
   const rest = base.filter(function (column) { return column.key !== "source"; });
-  return source.concat(attributes, rest);
+  const stats = (data.stat_fields || []).map(function (field) {
+    return {
+      key: field.id,
+      id: "stat:" + field.id,
+      label: field.name,
+      width: columnWidth(component, "stat:" + field.id, "120px"),
+      sort: "",
+      numeric: true,
+      cell: function (row) {
+        if (row.stats_failed && row.stats_failed[field.id]) return '<span class="soft num">算不出</span>';
+        const value = (row.stats || {})[field.id];
+        return '<span class="soft num">' + (value == null ? "—" : esc(formatNumber(value, field.format))) + "</span>";
+      }
+    };
+  });
+  return source.concat(attributes, rest, stats);
 }
 
 function listHtml(component, data) {
@@ -1421,7 +1437,7 @@ function listHtml(component, data) {
   const page = Math.floor(offset / limit) + 1;
   const template = "grid-template-columns:" + [columnWidth(component, "title", "260px")].concat(columns.map(function (column) { return column.width; })).join(" ");
   const head = columns.map(function (column, index) {
-    return headCell(component, column.id, column.sort, column.label, NUMERIC_COLUMNS.indexOf(column.key) >= 0, index + 1);
+    return headCell(component, column.id, column.sort, column.label, column.numeric || NUMERIC_COLUMNS.indexOf(column.key) >= 0, index + 1);
   }).join("");
   return '<div class="list' + (oneChannel ? " is-one" : "") + '"><div class="lscroll"><div class="lhead" style="' + template + '">' + headCell(component, "title", "title", "会话", false, 0) +
     head + '</div><div class="lbody">' +
@@ -1962,7 +1978,10 @@ function paintHeaderMenu(pop, card, component, cell) {
         }
         if (action === "width" && item.column_widths) delete item.column_widths[id];
         if (action === "hide" && key) item.columns = (item.columns || []).filter(function (column) { return column !== key; });
-        if (action === "hide" && !key) {
+        if (action === "hide" && id.indexOf("stat:") === 0) {
+          item.stats = (item.stats || []).filter(function (field) { return "stat:" + field !== id; });
+          if (!item.stats.length) delete item.stats;
+        } else if (action === "hide" && !key) {
           item.base_columns = shownBase(item).filter(function (column) { return column !== id; });
           item.base_columns_rev = 2;
         }
@@ -2177,7 +2196,7 @@ function paintDrawer() {
   document.querySelector('#types [data-type="list"]').hidden = fromTable;
   $("#f-table").hidden = !fromTable;
   if (fromTable) {
-    ["measure", "mode", "split", "grain", "list", "lsource", "lfields", "lsort", "lrange", "litem", "lrun"].forEach(function (name) { $("#f-" + name).hidden = true; });
+    ["measure", "mode", "split", "grain", "list", "lsource", "lfields", "lstats", "lsort", "lrange", "litem", "lrun"].forEach(function (name) { $("#f-" + name).hidden = true; });
     $("#f-title").hidden = false;
     $("#d-title").value = draftComponent.title || "";
     $("#d-title").placeholder = autoTitle(draftComponent);
@@ -2221,6 +2240,7 @@ function paintDrawer() {
   $("#f-title").hidden = isList;
   $("#f-lsource").hidden = !isList;
   $("#f-lfields").hidden = !isList;
+  $("#f-lstats").hidden = !isList;
   $("#f-lsort").hidden = !isList;
   $("#f-lrange").hidden = !isList;
   $("#f-litem").hidden = !isList;
@@ -2233,6 +2253,7 @@ function paintDrawer() {
     $("#d-lrange").checked = draftComponent.in_range === true;
     $("#d-lunreplied").checked = draftComponent.unreplied_only === true;
     paintFields();
+    paintStats();
     paintSort();
   }
   document.querySelectorAll("#d-mode button").forEach(function (button) {
@@ -2274,6 +2295,15 @@ function sanitize(component) {
       delete component.base_columns;
       delete component.base_columns_rev;
     }
+    if (Array.isArray(component.stats)) {
+      const seen = {};
+      component.stats = component.stats.filter(function (id) {
+        if (typeof id !== "string" || !id || seen[id]) return false;
+        seen[id] = true;
+        return true;
+      }).slice(0, 8);
+      if (!component.stats.length) delete component.stats;
+    } else delete component.stats;
     if (!component.in_range) delete component.in_range;
     if (!component.unreplied_only) delete component.unreplied_only;
     if (!(component.item_statuses || []).length) delete component.item_statuses;
@@ -2316,7 +2346,7 @@ function sanitize(component) {
   if (component.measure === LIST_MEASURE) component.measure = "run_count";
   delete component.sort; delete component.source; delete component.columns; delete component.base_columns; delete component.page_size; delete component.in_range;
   delete component.unreplied_only; delete component.item_statuses; delete component.run_statuses; delete component.attribute_filters; delete component.sort_dir;
-  delete component.column_widths; delete component.frozen_columns;
+  delete component.column_widths; delete component.frozen_columns; delete component.stats;
   if (component.presentation === "bar" || component.presentation === "line" || (component.presentation === "table" && !component.list_records)) {
     const allowed = comparableWith(component);
     const seen = {};
@@ -2544,6 +2574,28 @@ async function paintFields() {
   const result = await api("/api/attributes?source=" + encodeURIComponent(source));
   if (ticket !== fieldTicket || !draftComponent || listScope(draftComponent) !== source) return;
   render(orderFields(source, Array.isArray(result) ? result : []), false);
+}
+function paintStats() {
+  const box = $("#d-lstats");
+  if (!draftComponent || draftComponent.presentation !== "list") return;
+  const table = tableOf("work_runs");
+  const fields = table ? table.fields.filter(function (field) { return isNumeric(field); }) : [];
+  const chosen = draftComponent.stats || [];
+  box.innerHTML = fields.length ? fields.map(function (field) {
+    return '<label class="toggle"><input type="checkbox" data-stat="' + esc(field.id) + '"' + (chosen.indexOf(field.id) >= 0 ? " checked" : "") + (chosen.length >= 8 && chosen.indexOf(field.id) < 0 ? " disabled" : "") + ">" + esc(field.name) + "</label>";
+  }).join("") : '<span class="empty">运行表还没有可以统计的数字字段</span>';
+  box.querySelectorAll("input[data-stat]").forEach(function (input) {
+    input.onchange = function () {
+      const next = fields.map(function (field) { return field.id; }).filter(function (id) {
+        if (id === input.dataset.stat) return input.checked;
+        return (draftComponent.stats || []).indexOf(id) >= 0;
+      }).slice(0, 8);
+      if (next.length) draftComponent.stats = next;
+      else delete draftComponent.stats;
+      paintStats();
+      schedulePreview();
+    };
+  });
 }
 function sortChoices(component) {
   const source = listScope(component);
