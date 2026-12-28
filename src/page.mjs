@@ -1135,8 +1135,11 @@ function chartHtml(component, data) {
   return blank("没有可显示的数据");
 }
 
-function gridlines() {
-  return '<i class="gridline" style="top:0"></i><i class="gridline" style="top:33%"></i><i class="gridline" style="top:66%"></i><i class="gridline base" style="bottom:0"></i>';
+/** The solid line marks zero: the bottom of the chart, or the height in percent given for a chart that goes below it. */
+function gridlines(zero) {
+  const raised = zero != null && zero < 100;
+  return '<i class="gridline" style="top:0"></i><i class="gridline" style="top:33%"></i><i class="gridline" style="top:66%"></i><i class="gridline' + (raised ? "" : " base") + '" style="bottom:0"></i>' +
+    (raised ? '<i class="gridline base" style="top:' + zero + '%"></i>' : "");
 }
 function xaxis(labels) {
   const step = Math.max(1, Math.ceil(labels.length / 10));
@@ -1237,7 +1240,8 @@ function lineHtml(component, series) {
   const showValues = !empty && series.length === 1 && count <= 14;
   const shapes = series.map(function (line, index) {
     const drawn = line.points.filter(function (point) { return point.value != null; });
-    const color = drawn.length && drawn.every(function (point) { return point.value < 0; }) ? "var(--bad)" : COLORS[index % COLORS.length];
+    // With several lines the colour tells them apart, so only their points below zero are marked.
+    const color = series.length === 1 && drawn.length && drawn.every(function (point) { return point.value < 0; }) ? "var(--bad)" : COLORS[index % COLORS.length];
     const segments = [];
     let run = [];
     line.points.forEach(function (point, pointIndex) {
@@ -1248,7 +1252,7 @@ function lineHtml(component, series) {
     return segments.map(function (segment) {
       const points = segment.map(function (pair) { return pair[0] + "," + pair[1]; }).join(" ");
       const area = series.length === 1 && segment.length > 1
-        ? '<polygon fill="' + color + '" fill-opacity=".10" stroke="none" points="' + segment[0][0] + ",100 " + points + " " + segment[segment.length - 1][0] + ',100"/>'
+        ? '<polygon fill="' + color + '" fill-opacity=".10" stroke="none" points="' + segment[0][0] + "," + yOf(0) + " " + points + " " + segment[segment.length - 1][0] + "," + yOf(0) + '"/>'
         : "";
       return area + '<polyline fill="none" stroke="' + color + '" points="' + points + '"/>';
     }).join("");
@@ -1281,7 +1285,7 @@ function lineHtml(component, series) {
       }).join("");
     }).join("");
   }
-  return legend + '<div class="chart"><div class="plot">' + gridlines() +
+  return legend + '<div class="chart"><div class="plot">' + gridlines(yOf(0)) +
     (empty ? "" : '<svg class="lines" viewBox="0 0 100 100" preserveAspectRatio="none">' + shapes + "</svg>") +
     hits + "</div>" +
     xaxis(first.map(function (point) { return point.label; })) +

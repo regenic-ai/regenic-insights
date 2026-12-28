@@ -511,6 +511,49 @@ test("a date matches every moment of that day, from either side of a lookup", ()
   });
 });
 
+test("a blank reference matches no record, whatever the comparison", () => {
+  withTables(({ store, tables }) => {
+    const engine = () => createEngine(store.database, tables.data, { now });
+    const source = tables.createTable("来源");
+    const [name, amount] = source.fields;
+    for (const [text, value] of [["甲", 1], ["乙", 2], [null, 3]]) tables.addRow(source.id, { [name.id]: text, [amount.id]: value });
+    const { id, fields: [mine] } = tables.createTable("本表");
+    for (const text of ["甲", null]) tables.addRow(id, { [mine.id]: text });
+    const ref = (operator) => ({ field_id: name.id, operator, value: { type: "field_ref", field_id: mine.id } });
+    const count = (label, where, conjunction) => add(tables, engine, id, { name: label, type: "lookup", from: source.id, select: amount.id, where, conjunction, aggregate: "counta" });
+    const large = { field_id: amount.id, operator: ">", value: { type: "constant", value: 2 } };
+    const fields = [
+      count("等于", [ref("==")]),
+      count("不等于", [ref("!=")]),
+      count("不相交", [ref("disjoint")]),
+      count("都满足", [ref("!="), large]),
+      count("任意一个", [ref("!="), large], "or"),
+      count("固定值", [{ field_id: name.id, operator: "!=", value: { type: "constant", value: "甲" } }]),
+    ];
+    const read = engine();
+    assert.deepEqual(read.rows(id).map((row) => fields.map((field) => read.value(id, row, field))), [[1, 2, 2, 1, 2, 2], [0, 0, 0, 0, 1, 2]]);
+  });
+});
+
+test("a line chart fills towards zero and keeps the colour of its legend", () => {
+  const source = pageHtml();
+  const part = (name) => source.slice(source.indexOf(`function ${name}(`), source.indexOf("\n}\n", source.indexOf(`function ${name}(`)) + 2);
+  const draw = new Function("series", `const COLORS = ["blue", "green"]; const esc = String, fmt = (measure, value) => String(value), seriesName = (line) => line.key, seriesMeasure = () => "", xaxis = () => "";
+    ${part("gridlines")}\n${part("lineHtml")}\nreturn lineHtml({}, series);`);
+  const line = (key, values) => ({ key, points: values.map((value, index) => ({ key: String(index), label: String(index), value })) });
+  const area = (html) => /<polygon[^>]* points="([^"]*)"/.exec(html)[1].split(" ").map((pair) => pair.split(",").map(Number));
+  // Zero is the bottom without negatives, 56 in the middle of -10 to 10, and 12 (the top of the scale) when all are below.
+  for (const [values, zero] of [[[5, 10], 100], [[10, -10], 56], [[-5, -10], 12]]) {
+    const html = draw([line("a", values)]);
+    assert.deepEqual([area(html)[0], area(html).at(-1)], [[0, zero], [100, zero]]);
+    assert.ok(html.includes(zero === 100 ? '<i class="gridline base" style="bottom:0">' : `<i class="gridline base" style="top:${zero}%">`));
+  }
+  assert.match(draw([line("a", [-5, -10])]), /<polyline fill="none" stroke="var\(--bad\)"/);
+  const two = draw([line("a", [5, 10]), line("b", [-5, -10])]);
+  assert.deepEqual([...two.matchAll(/<polyline fill="none" stroke="([^"]*)"/g)].map((found) => found[1]), ["blue", "green"]);
+  assert.equal(two.match(/class="pt bad"/g).length, 2);
+});
+
 test("converting a computed time uses the time zone of the page", () => {
   withTables(({ store, tables }) => {
     seed(store);

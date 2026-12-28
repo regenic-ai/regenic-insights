@@ -484,16 +484,15 @@ export function createEngine(database, data, { now = new Date(), timezone = "UTC
   }
 
   function answer(plan, field, wanted) {
-    let candidates = sourceRows(field);
-    if (plan.indexed >= 0) {
-      if (isBlank(wanted[plan.indexed])) return aggregate(field, []);
-      candidates = narrow(plan, field, wanted[plan.indexed]);
-    }
+    // A blank reference matches nothing, whatever the comparison: "not equal to nothing" would accept every row.
+    const unset = field.where.map((condition, at) => condition.value?.type === "field_ref" && isBlank(wanted[at]));
+    if (field.conjunction === "or" ? unset.every(Boolean) : unset.some(Boolean)) return aggregate(field, []);
+    const candidates = plan.indexed >= 0 ? narrow(plan, field, wanted[plan.indexed]) : sourceRows(field);
     plan.scanned += candidates.length;
     if (plan.scanned > SCAN_LIMIT) throw new BoardError(`查找引用「${field.name}」要比对的数据太多，请用「所有条件都满足」，并至少有一个「等于」条件`);
     const every = field.conjunction !== "or";
     const matched = candidates.filter((candidate) => {
-      const test = (condition, at) => matches(dayOf(engine.value(field.from, candidate, condition.field_id), plan.days[at]), condition.operator, wanted[at], timezone);
+      const test = (condition, at) => !unset[at] && matches(dayOf(engine.value(field.from, candidate, condition.field_id), plan.days[at]), condition.operator, wanted[at], timezone);
       return every ? field.where.every(test) : field.where.some(test);
     });
     return aggregate(field, matched);
