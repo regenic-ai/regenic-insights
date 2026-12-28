@@ -18,6 +18,11 @@ import {
   SCALES,
   tableMeasures,
 } from "./catalog.mjs";
+import { addDays, addGrain, BoardError, bucketStart, enumerateBuckets, isoDate, nearestRank, resolveRange, utcFromZoned, zonedParts } from "./shared.mjs";
+import { createEngine } from "./compute.mjs";
+import { locateTableRows, normalizeTableComponent, queryTableComponent } from "./table-query.mjs";
+
+export { BoardError, nearestRank, resolveRange };
 
 const LIST_PAGE = 20;
 const LIST_PAGE_SIZES = [10, 20, 50, 100];
@@ -32,13 +37,6 @@ const NUMBER_VALUE = /^-?(?:0|[1-9]\d*)(?:\.\d+)?$/;
 const TOKEN_FIELDS = ["uncached_input_tokens", "cache_read_tokens", "cache_write_tokens", "output_tokens"];
 
 const TERMINAL = new Set(["completed", "failed", "cancelled"]);
-
-export class BoardError extends Error {
-  constructor(message, status = 400) {
-    super(message);
-    this.status = status;
-  }
-}
 
 export function validateBoard(input, database) {
   if (!input || typeof input.id !== "string" || !input.id.trim()) throw new BoardError("仪表盘缺少 id");
@@ -101,31 +99,46 @@ export function validateBoard(input, database) {
   };
 }
 
-export function queryBoard(database, board, now = new Date(), prices) {
+/** `definitions` holds the table definitions; pass a ready engine through `engineFor` to reuse rows across queries. */
+export function queryBoard(database, board, now = new Date(), definitions, engineFor = defaultEngine) {
   const views = board.list_views && typeof board.list_views === "object" && !Array.isArray(board.list_views)
     ? board.list_views
     : {};
   const valid = validateBoard(board, database);
   const range = resolveRange(valid.filter, now);
+  const engine = lazyEngine(database, definitions, now, range.timezone, engineFor);
   return {
     from: range.from,
     to: range.to,
     timezone: range.timezone,
     components: valid.components.map((component) => ({
       id: component.id,
-      result: queryComponent(database, component, valid.filter, now, views[component.id], prices),
+      result: queryComponent(database, component, valid.filter, now, views[component.id], engine),
     })),
   };
 }
 
-export function queryDetail(database, board, body, now = new Date(), prices) {
+function defaultEngine(database, definitions, now, timezone) {
+  return createEngine(database, definitions, { now, timezone });
+}
+
+/** Boards without table components never open the tables. */
+function lazyEngine(database, definitions, now, timezone, engineFor) {
+  let engine;
+  return () => (engine ??= engineFor(database, definitions, now, timezone));
+}
+
+export function queryDetail(database, board, body, now = new Date(), definitions, engineFor = defaultEngine) {
   const valid = validateBoard(board, database);
   const component = valid.components.find((item) => item.id === body.component_id);
   if (!component) throw new BoardError("组件不存在", 404);
-  const records = locate(database, component, valid.filter, body.key, body.series_key, now, prices);
+  const range = resolveRange(valid.filter, now);
+  const engine = lazyEngine(database, definitions, now, range.timezone, engineFor);
   const offset = Math.max(0, Number(body.offset) || 0);
   const limit = Math.min(100, Math.max(1, Number(body.limit) || 50));
-  const items = records.map((row) => toDetail(row, component.dataset));
+  const items = component.table
+    ? locateTableRows(engine(), component, valid.filter, range, body.key, body.series_key)
+    : locate(database, component, valid.filter, body.key, body.series_key, now).map((row) => toDetail(row, component.dataset));
   return { items: items.slice(offset, offset + limit), total: items.length };
 }
 
@@ -455,12 +468,13 @@ function listRow(row) {
   };
 }
 
-function queryComponent(database, component, filter, now, listView, prices) {
+function queryComponent(database, component, filter, now, listView, engine) {
+  if (component.table) return queryTableComponent(engine(), component, filter, resolveRange(filter, now));
   if (component.presentation === "list") {
     const view = listView && typeof listView === "object" ? listView : {};
     return listPage(database, component, filter, now, view.offset, columnFilters(view.filters));
   }
-  const selected = selectCohort(database, component, filter, now, prices);
+  const selected = selectCohort(database, component, filter, now);
   const note = selected.notes.join(" ");
   if (component.presentation === "number") {
     const measured = measureValue(component.measure, selected.rows);
@@ -554,9 +568,9 @@ function queryComponent(database, component, filter, now, listView, prices) {
   return { presentation: component.presentation, style: "value", note: note || undefined, buckets };
 }
 
-function locate(database, component, filter, key, seriesKey, now, prices) {
+function locate(database, component, filter, key, seriesKey, now) {
   if (component.presentation === "list") return [];
-  const selected = selectCohort(database, component, filter, now, prices);
+  const selected = selectCohort(database, component, filter, now);
   const measures = chartMeasures(component);
   const measure = measures.includes(seriesKey) ? seriesKey : component.measure;
   if (component.presentation === "number") return measureValue(component.measure, selected.rows).records;
@@ -581,7 +595,6 @@ function locate(database, component, filter, key, seriesKey, now, prices) {
 
 function recordValue(measure, row) {
   if (measure.startsWith("first_response")) return row.first_response_ms;
-  if (measure === "token_cost") return row.token_cost;
   return TOKEN_FIELDS.includes(measure) ? row[measure] : 1;
 }
 
@@ -650,7 +663,7 @@ function groupLimit(component) {
   return component.presentation === "table" ? 20 : 8;
 }
 
-function selectCohort(database, component, filter, now, prices) {
+function selectCohort(database, component, filter, now) {
   const range = resolveRange(filter, now);
   const notes = [];
   if (chartMeasures(component).includes("failed_count")) notes.push(FAILED_NOTE);
@@ -670,27 +683,7 @@ function selectCohort(database, component, filter, now, prices) {
     if (component.measure === "unreplied_count" && row.is_unreplied !== 1) return false;
     return true;
   });
-  if (chartMeasures(component).includes("token_cost")) notes.push(priceRows(rows, prices));
   return { rows, range, notes };
-}
-
-/** Puts an estimated cost on each run and says how much of the data it covers. */
-function priceRows(rows, prices) {
-  let unpriced = 0;
-  for (const row of rows) {
-    row.token_cost = null;
-    const reported = TOKEN_FIELDS.filter((field) => Number.isInteger(row[field]) && row[field] >= 0);
-    if (reported.length === 0) continue;
-    const price = prices?.recipes?.[row.recipe_id] ?? prices?.default;
-    // A run is left out rather than undercounted when one of its token kinds has no price.
-    if (!price || reported.some((field) => row[field] > 0 && price[field] == null)) {
-      unpriced += 1;
-      continue;
-    }
-    row.token_cost = reported.reduce((sum, field) => sum + row[field] * (price[field] ?? 0), 0) / 1_000_000;
-  }
-  const note = "估算金额按填写的 token 单价计算，不是账单。";
-  return unpriced > 0 ? `${note}有 ${unpriced} 次运行缺少单价，没有计入。` : note;
 }
 
 /** Narrows in SQL; selectCohort still applies the same tests to what comes back. */
@@ -756,11 +749,6 @@ function measureValue(measure, rows) {
     || measure === "cache_write_tokens"
     || measure === "output_tokens"
   ) return sumTokens(rows, measure);
-  if (measure === "token_cost") {
-    const priced = rows.filter((row) => row.token_cost != null);
-    if (!priced.length) return { value: null, style: "empty", records: [] };
-    return { value: priced.reduce((sum, row) => sum + row.token_cost, 0), style: "value", records: priced };
-  }
   if (measure === "completed_count") return counted(rows.filter((row) => row.status === "completed"));
   if (measure === "failed_count") return counted(rows.filter((row) => row.status === "failed"));
   if (measure === "unanswered_count") {
@@ -909,71 +897,13 @@ function inBucket(row, bucket) {
   return row.time >= bucket.start && row.time < bucket.end;
 }
 
-export function resolveRange(filter, now = new Date()) {
-  const timezone = filter.timezone || "UTC";
-  if (filter.range.kind === "absolute") {
-    return { from: filter.range.from, to: filter.range.to, timezone };
-  }
-  const today = zonedParts(now, timezone);
-  const days = filter.range.preset === "today" ? 0 : filter.range.preset === "last_30_days" ? 29 : 6;
-  const start = addDays(Number(today.year), Number(today.month), Number(today.day), -days);
-  const end = addDays(Number(today.year), Number(today.month), Number(today.day), 1);
-  return {
-    from: utcFromZoned(start.year, start.month, start.day, timezone),
-    to: utcFromZoned(end.year, end.month, end.day, timezone),
-    timezone,
-  };
-}
-
-const MAX_BUCKETS = 400;
-
-function enumerateBuckets(range, grain) {
-  let cursor = bucketStart(zonedParts(new Date(range.from), range.timezone), grain);
-  const buckets = [];
-  for (;;) {
-    const start = utcFromZoned(cursor.year, cursor.month, cursor.day, range.timezone);
-    if (start >= range.to) break;
-    if (buckets.length >= MAX_BUCKETS) {
-      throw new BoardError(`时间范围太长，按这个粒度会超过 ${MAX_BUCKETS} 个分组，请缩短范围或换更粗的粒度`);
-    }
-    const next = addGrain(cursor, grain);
-    const end = utcFromZoned(next.year, next.month, next.day, range.timezone);
-    if (end > range.from) {
-      buckets.push({
-        key: grain === "month" ? `${cursor.year}-${pad(cursor.month)}` : isoDate(cursor),
-        label: grain === "month" ? `${cursor.year}-${pad(cursor.month)}` : isoDate(cursor),
-        start,
-        end,
-      });
-    }
-    cursor = next;
-  }
-  return buckets;
-}
-
-function bucketStart(parts, grain) {
-  const year = Number(parts.year);
-  const month = Number(parts.month);
-  const day = Number(parts.day);
-  if (grain === "month") return { year, month, day: 1 };
-  if (grain === "day") return { year, month, day };
-  const weekday = new Date(Date.UTC(year, month - 1, day)).getUTCDay();
-  const back = weekday === 0 ? 6 : weekday - 1;
-  return addDays(year, month, day, -back);
-}
-
-function addGrain(cursor, grain) {
-  if (grain === "month") {
-    const date = new Date(Date.UTC(cursor.year, cursor.month - 1 + 1, 1));
-    return { year: date.getUTCFullYear(), month: date.getUTCMonth() + 1, day: 1 };
-  }
-  if (grain === "week") return addDays(cursor.year, cursor.month, cursor.day, 7);
-  return addDays(cursor.year, cursor.month, cursor.day, 1);
-}
-
 function validateComponent(component, seen) {
   if (!component?.id || seen.has(component.id)) throw new BoardError("组件 id 重复或缺失");
   seen.add(component.id);
+  if (component.table != null) {
+    normalizeTableComponent(component);
+    return;
+  }
   if (component.presentation === "list" || component.measure === LIST_MEASURE) {
     if (component.presentation !== "list" || component.dataset !== "conversations" || component.measure !== LIST_MEASURE) {
       throw new BoardError("分页列表只能列会话和它的编排状态");
@@ -1370,6 +1300,7 @@ function applyAttributeFilters(where, params, filters, timezone = "UTC", now = n
 }
 
 function normalizeComponent(component, filter = {}, database) {
+  if (component.table != null) return normalizeTableComponent(component);
   return {
     id: component.id,
     title: component.title || component.measure,
@@ -1401,57 +1332,4 @@ function normalizeComponent(component, filter = {}, database) {
 
 function overlaps(left, right) {
   return left.x < right.x + right.w && right.x < left.x + left.w && left.y < right.y + right.h && right.y < left.y + left.h;
-}
-
-export function nearestRank(values, percentile) {
-  if (values.length === 0) return null;
-  const sorted = [...values].sort((left, right) => left - right);
-  const rank = Math.max(1, Math.ceil((percentile * sorted.length) / 100));
-  return sorted[Math.min(sorted.length, rank) - 1];
-}
-
-function zonedParts(date, timeZone) {
-  const parts = new Intl.DateTimeFormat("en-US", {
-    timeZone,
-    hourCycle: "h23",
-    year: "numeric",
-    month: "2-digit",
-    day: "2-digit",
-    hour: "2-digit",
-    minute: "2-digit",
-    second: "2-digit",
-  }).formatToParts(date);
-  return Object.fromEntries(parts.map((part) => [part.type, part.value]));
-}
-
-/** The UTC instant at which this calendar day starts in the time zone. */
-function utcFromZoned(year, month, day, timeZone) {
-  const midnight = Date.UTC(year, month - 1, day);
-  let utc = midnight;
-  let previous = midnight;
-  for (let attempt = 0; attempt < 4; attempt += 1) {
-    const parts = zonedParts(new Date(utc), timeZone);
-    const wall = Date.UTC(
-      Number(parts.year), Number(parts.month) - 1, Number(parts.day),
-      Number(parts.hour), Number(parts.minute), Number(parts.second),
-    );
-    if (wall === midnight) return new Date(utc).toISOString();
-    previous = utc;
-    utc += midnight - wall;
-  }
-  // Clocks jumped over midnight: the day starts at the later of the two candidates.
-  return new Date(Math.max(utc, previous)).toISOString();
-}
-
-function addDays(year, month, day, delta) {
-  const date = new Date(Date.UTC(year, month - 1, day + delta));
-  return { year: date.getUTCFullYear(), month: date.getUTCMonth() + 1, day: date.getUTCDate() };
-}
-
-function isoDate(cursor) {
-  return `${cursor.year}-${pad(cursor.month)}-${pad(cursor.day)}`;
-}
-
-function pad(value) {
-  return String(value).padStart(2, "0");
 }

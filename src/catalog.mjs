@@ -1,7 +1,7 @@
 export const DATASETS = ["work_runs", "conversations", "messages"];
 
 export const MEASURES = {
-  work_runs: ["run_count", "completed_count", "failure_rate", "failed_count", "uncached_input_tokens", "cache_read_tokens", "cache_write_tokens", "output_tokens", "token_cost"],
+  work_runs: ["run_count", "completed_count", "failure_rate", "failed_count", "uncached_input_tokens", "cache_read_tokens", "cache_write_tokens", "output_tokens"],
   conversations: ["first_response_median", "first_response_p90", "unanswered_count", "unreplied_count"],
   messages: ["inbound_count"],
 };

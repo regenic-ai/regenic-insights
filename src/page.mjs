@@ -1,3 +1,5 @@
+import { tablesCss, tablesHtml, tablesScript } from "./page-tables.mjs";
+
 export function pageHtml() {
   return `<!doctype html>
 <html lang="zh">
@@ -370,22 +372,8 @@ export function pageHtml() {
   .detail-list .lbl { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
   .detail-list time { color: var(--muted); font-size: 12px; font-variant-numeric: tabular-nums; }
 
-  #prices { width: min(520px, 94vw); }
-  .price-intro { margin: 0 0 16px; color: var(--muted); font-size: 12px; line-height: 1.6; }
-  .price-row { padding: 14px 0; border-top: 1px solid var(--line); }
-  .price-hint { margin: -4px 0 10px; color: var(--muted); font-size: 12px; line-height: 1.6; }
-  #p-currency-hint { margin: 8px 0 0; }
-  .price-name { display: flex; align-items: center; gap: 8px; margin-bottom: 10px; font-weight: 600; }
-  .price-name span { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-  .price-name button { flex: none; color: var(--accent); font-size: 12px; font-weight: 400; }
-  .price-cells { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 8px; }
-  .price-cells label { display: flex; flex-direction: column; gap: 5px; color: var(--muted); font-size: 12px; }
-  .price-cells .text { color: var(--ink); font-variant-numeric: tabular-nums; }
-  .price-cells .text::placeholder { color: var(--muted); }
-  .price-cells .text.wrong { border-color: var(--bad); }
-  .price-error { min-width: 0; color: var(--bad); font-size: 12px; }
-  .price-link { margin-top: 10px; color: var(--accent); font-size: 12px; }
-  .toast { position: fixed; left: 50%; bottom: 24px; transform: translate(-50%, 20px); display: flex; align-items: center; gap: 14px; padding: 10px 14px 10px 16px; border-radius: 10px; background: #1f2329; color: #fff; box-shadow: var(--shadow-lg); opacity: 0; pointer-events: none; transition: all .18s; z-index: 12; }
+  .text-link { margin-top: 10px; color: var(--accent); font-size: 12px; }
+${tablesCss}  .toast { position: fixed; left: 50%; bottom: 24px; transform: translate(-50%, 20px); display: flex; align-items: center; gap: 14px; padding: 10px 14px 10px 16px; border-radius: 10px; background: #1f2329; color: #fff; box-shadow: var(--shadow-lg); opacity: 0; pointer-events: none; transition: all .18s; z-index: 12; }
   .toast.on { opacity: 1; transform: translate(-50%, 0); pointer-events: auto; }
   .toast button { color: #8fb1ff; font-weight: 600; }
 </style>
@@ -416,12 +404,15 @@ export function pageHtml() {
 <aside class="panel" id="drawer">
   <div class="panel-head"><h2 id="drawer-title">添加组件</h2><button class="close" data-close type="button"></button></div>
   <div class="panel-body">
+    <div class="section"><div class="label">数据来源</div>
+      <div class="seg full" id="d-origin"><button type="button" data-v="measure">内置指标</button><button type="button" data-v="table">数据表</button></div>
+    </div>
     <div class="section"><div class="label">图表类型</div><div class="types" id="types"></div></div>
+    <div id="f-table" hidden></div>
     <div class="section" id="f-measure">
       <div class="label">指标<span class="hint" id="d-measure-hint"></span></div>
       <select class="select" id="d-measure"></select>
       <div class="checks" id="d-measures"></div>
-      <button class="price-link" id="d-prices" type="button">填写 token 单价</button>
     </div>
     <div class="section" id="f-lsource"><label for="d-lsource">渠道</label><select class="select" id="d-lsource"></select></div>
     <div class="section" id="f-lfields"><div class="label">显示的列<span class="hint">会话名称始终显示</span></div><div class="checks" id="d-lfields"></div></div>
@@ -456,21 +447,7 @@ export function pageHtml() {
   <div class="panel-head"><h2 id="sheet-title">明细</h2><button class="close" data-close type="button"></button></div>
   <div class="panel-body"><div class="detail-list" id="sheet-body"></div></div>
 </aside>
-<aside class="panel" id="prices">
-  <div class="panel-head"><h2>token 单价</h2><button class="close" data-close-prices type="button" title="关闭"></button></div>
-  <div class="panel-body">
-    <p class="price-intro">按每百万 token 填写，用来估算金额。单价改动后，所选时间内的历史运行也按新单价计算。缓存写可以不填。</p>
-    <div class="section"><div class="label">币种</div><div class="seg" id="p-currency"><button type="button" data-v="CNY">人民币 ¥</button><button type="button" data-v="USD">美元 $</button></div><p class="price-hint" id="p-currency-hint" hidden></p></div>
-    <div id="p-rows"></div>
-  </div>
-  <div class="panel-foot">
-    <span class="price-error" id="p-error"></span>
-    <div class="grow"></div>
-    <button class="btn plain" data-close-prices type="button">取消</button>
-    <button class="btn primary" id="p-save" type="button">保存</button>
-  </div>
-</aside>
-<div class="toast" id="toast"><span id="toast-text"></span><button id="toast-action" type="button"></button></div>
+${tablesHtml}<div class="toast" id="toast"><span id="toast-text"></span><button id="toast-action" type="button"></button></div>
 
 <script>
 const ICON = {
@@ -496,7 +473,6 @@ const ICON = {
   pin: '<svg viewBox="0 0 24 24"><path d="M9 4h6M10 4v6l-3 4h10l-3-4V4M12 14v6"/></svg>',
   hide: '<svg viewBox="0 0 24 24"><path d="M3 12s3.5-6 9-6c1.6 0 3 .5 4.2 1.2M21 12s-3.5 6-9 6c-1.6 0-3-.5-4.2-1.2M4 20L20 4"/></svg>',
   width: '<svg viewBox="0 0 24 24"><path d="M4 12h16M7.5 8.5L4 12l3.5 3.5M16.5 8.5L20 12l-3.5 3.5"/></svg>',
-  price: '<svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><path d="M8.5 7.5l3.5 5 3.5-5M12 12.5V17M9 13h6M9 15.5h6"/></svg>',
   prev: '<svg viewBox="0 0 24 24"><path d="M14.5 6l-6 6 6 6"/></svg>',
   next: '<svg viewBox="0 0 24 24"><path d="M9.5 6l6 6-6 6"/></svg>'
 };
@@ -508,8 +484,6 @@ let SOURCE_NAMES = {};
 let FIELD_NAMES = {};
 let SOURCE_COUNTS = {};
 let RECIPES = [];
-let PRICES = { currency: "CNY", recipes: {} };
-const PRICE_FIELDS = [["uncached_input_tokens", "未缓存输入", true], ["cache_read_tokens", "缓存读", true], ["cache_write_tokens", "缓存写", false], ["output_tokens", "输出", true]];
 const ITEM_FILTERS = [["none", "未编排"], ["open", "待处理"], ["running", "进行中"], ["waiting_human", "等人工"], ["done", "已完成"], ["failed", "失败"], ["skipped", "已跳过"]];
 const RUN_FILTERS = [["none", "没有运行"], ["running", "运行中"], ["waiting_human", "等人工"], ["completed", "成功"], ["failed", "失败"], ["cancelled", "已取消"]];
 const listOffsets = {};
@@ -528,7 +502,6 @@ const MEASURES = [
   ["cache_read_tokens", "缓存读", "work_runs", false],
   ["cache_write_tokens", "缓存写", "work_runs", false],
   ["output_tokens", "输出 token", "work_runs", false],
-  ["token_cost", "估算金额", "work_runs", false],
   ["first_response_median", "首次响应中位数", "conversations", false],
   ["first_response_p90", "首次响应 P90", "conversations", false],
   ["unanswered_count", "没有回复的会话", "conversations", true],
@@ -555,6 +528,7 @@ const urlRecipe = params.get("recipe_id") || "";
 const localZone = Intl.DateTimeFormat().resolvedOptions().timeZone || "UTC";
 const $ = function (selector) { return document.querySelector(selector); };
 
+${tablesScript}
 let boards = [];
 let current = null;
 let status = {};
@@ -569,7 +543,7 @@ let toastTimer = null;
 let queryToken = 0;
 
 function meta(measure) { return MEASURES.filter(function (row) { return row[0] === measure; })[0]; }
-function labelOf(measure) { const row = meta(measure); return row ? row[1] : measure === LIST_MEASURE ? "会话编排列表" : measure; }
+function labelOf(measure) { if (COLUMNS[measure]) return COLUMNS[measure].label; const row = meta(measure); return row ? row[1] : measure === LIST_MEASURE ? "会话编排列表" : measure; }
 function sourceLabel(source) { return SOURCE_NAMES[source] || source || "—"; }
 function declaredFields(source) { return FIELD_NAMES[source] || []; }
 function fieldLabel(source, key) {
@@ -648,8 +622,7 @@ function orderFields(source, fields) {
   });
 }
 async function loadNames() {
-  const results = await Promise.all([api("/api/sources"), api("/api/recipes"), api("/api/prices")]);
-  if (results[2] && results[2].recipes) PRICES = results[2];
+  const results = await Promise.all([api("/api/sources"), api("/api/recipes"), loadTables()]);
   const list = Array.isArray(results[0]) ? results[0] : [];
   const sourceNames = {};
   const fieldNames = {};
@@ -715,13 +688,8 @@ function comparableWith(component) {
   const dataset = datasetOf(component.measure);
   return MEASURES.filter(function (row) { return row[2] === dataset && row[0] !== "unreplied_count"; }).map(function (row) { return row[0]; });
 }
-function money(value) {
-  const sign = PRICES.currency === "USD" ? "$" : "¥";
-  if (value > 0 && value < 0.01) return "<" + sign + "0.01";
-  return sign + Number(value).toLocaleString("zh-CN", { minimumFractionDigits: 2, maximumFractionDigits: 2 });
-}
 function seriesName(line) { return meta(line.key) ? labelOf(line.key) : (line.label || line.key); }
-function seriesMeasure(component, line) { return meta(line.key) ? line.key : component.measure; }
+function seriesMeasure(component, line) { return meta(line.key) || COLUMNS[line.key] ? line.key : component.measure; }
 function additive(measure) { const row = meta(measure); return row ? row[3] : false; }
 function dimLabel(dataset, split) {
   const row = (DIMS[dataset] || []).filter(function (dim) { return dim[0] === split; })[0];
@@ -730,8 +698,8 @@ function dimLabel(dataset, split) {
 function esc(value) { return String(value == null ? "" : value).replace(/[&<>"']/g, function (ch) { return ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" })[ch]; }); }
 function fmt(measure, value, style, unit) {
   if (style === "empty" || value == null) return "—";
+  if (COLUMNS[measure]) return formatNumber(value, COLUMNS[measure].format);
   if (measure === "failure_rate") return (Math.round(value * 1000) / 10) + "%";
-  if (measure === "token_cost") return money(value);
   if (String(measure).indexOf("response") >= 0) {
     const seconds = Math.round(value / 1000);
     if (seconds < 90) return seconds + " 秒";
@@ -1119,12 +1087,12 @@ function cardHtml(component, data, withTools) {
       (withTools ? '<span class="vstate" hidden></span>' : "") +
       (withTools ? '<input class="lsearch" type="search" placeholder="搜索会话" value="' + esc(listKeywords[listKey(component.id)] || "") + '">' : "")
     : "";
-  const heading = component.presentation === "list" ? listHeading(component) : (component.title || labelOf(component.measure));
+  const heading = component.presentation === "list" ? listHeading(component) : (component.title || autoTitle(component));
   const filterRow = component.presentation === "list" && withTools ? attributeFilterBar(component) : "";
   const compact = component.presentation === "number";
   const tip = compact && data.note ? '<span class="tip" tabindex="0" role="img" aria-label="' + esc(data.note) + '">' + ICON.info + "</span>" : "";
   return '<header class="head"><h3>' + esc(heading) + "</h3>" + tip + list + tools + "</header>" + filterRow +
-    '<div class="body">' + chartHtml(component, namedSplit(component, data)) + "</div>" +
+    '<div class="body">' + chartHtml(chartView(component, data), namedSplit(component, data)) + "</div>" +
     (data.note && !compact ? '<p class="note">' + ICON.info + "<span>" + esc(data.note) + "</span></p>" : "") +
     (withTools ? '<span class="resize" title="拖动调整大小"></span>' : "");
 }
@@ -1138,7 +1106,7 @@ function chartHtml(component, data) {
     const value = data.style === "zero" ? 0 : data.value;
     const muted = data.style === "empty" || data.style === "zero" || value == null;
     const range = current.filter.range || {};
-    const caption = component.measure === "unreplied_count" ? "当前" : (RANGE_LABEL[range.preset] || "所选时间");
+    const caption = component.measure === "unreplied_count" ? "当前" : component.table && !timeOf(component) ? "全部时间" : (RANGE_LABEL[range.preset] || "所选时间");
     return '<button type="button" class="metric-btn" data-key="all"><span class="metric' + (muted ? " muted" : "") + '">' + esc(fmt(component.measure, value, data.style, data.unit)) + '</span><span class="caption">' + esc(caption) + "</span></button>";
   }
   if (component.presentation === "pie") return donutHtml(component, data.buckets || []);
@@ -1160,13 +1128,13 @@ function xaxis(labels) {
 }
 
 function barsHtml(component, buckets) {
-  if (buckets.some(function (bucket) { return bucket.series; })) return groupedBarsHtml(buckets);
-  const max = Math.max.apply(null, [0].concat(buckets.map(function (bucket) { return bucket.value || 0; })));
+  if (buckets.some(function (bucket) { return bucket.series; })) return groupedBarsHtml(buckets, component);
+  const max = Math.max.apply(null, [0].concat(buckets.map(function (bucket) { return Math.abs(bucket.value || 0); })));
   const empty = max === 0;
   const showValues = !empty && buckets.length <= 14;
-  const cls = component.measure === "failed_count" ? "b bad" : "b";
   const cols = buckets.map(function (bucket) {
-    const height = empty || bucket.value == null ? 0 : Math.max(2, (bucket.value / max) * 86);
+    const cls = component.measure === "failed_count" || bucket.value < 0 ? "b bad" : "b";
+    const height = empty || bucket.value == null ? 0 : Math.max(2, (Math.abs(bucket.value) / max) * 86);
     const value = fmt(component.measure, bucket.value, bucket.style, bucket.unit);
     return '<button type="button" class="col" data-key="' + esc(bucket.key) + '" title="' + esc(bucket.label + "：" + value) + '">' +
       (showValues ? '<span class="v">' + esc(value) + "</span>" : "") +
@@ -1184,8 +1152,9 @@ function stacksTokens(buckets) {
   return names.length > 1 && names.every(function (item) { return TOKEN_MEASURES.indexOf(item.key) >= 0; });
 }
 
-function groupedBarsHtml(buckets) {
-  const stacked = stacksTokens(buckets);
+function groupedBarsHtml(buckets, component) {
+  const stacked = component.stacked || stacksTokens(buckets);
+  const totalMeasure = component.stacked ? component.id + ":g0" : "output_tokens";
   const totalOf = function (bucket) {
     let sum = null;
     (bucket.series || []).forEach(function (item) { if (item.value != null) sum = (sum || 0) + item.value; });
@@ -1205,20 +1174,20 @@ function groupedBarsHtml(buckets) {
   const showValues = !empty && buckets.length * (stacked ? 1 : names.length) <= 16;
   const legend = '<div class="series-legend">' + names.map(function (item, index) {
     return '<span><i class="dot" style="background:' + COLORS[index % COLORS.length] + '"></i>' + esc(labelOf(item.key)) + "</span>";
-  }).join("") + (stacked ? '<span class="soft">柱高是四项合计</span>' : "") + "</div>";
+  }).join("") + (stacked ? '<span class="soft">柱高是合计</span>' : "") + "</div>";
   const cols = buckets.map(function (bucket) {
     if (stacked) {
       const total = totalOf(bucket);
       const tip = (bucket.series || []).map(function (item) {
         return labelOf(item.key) + "：" + fmt(item.key, item.value, item.style, item.unit);
-      }).concat(["合计：" + fmt("output_tokens", total)]).join("\\n");
+      }).concat(["合计：" + fmt(totalMeasure, total)]).join("\\n");
       const height = empty || !total ? 0 : Math.max(2, (total / max) * 86);
       const parts = (bucket.series || []).map(function (item, index) {
         if (!item.value) return "";
         return '<button type="button" data-key="' + esc(bucket.key) + '" data-series="' + esc(item.key) + '" title="' + esc(bucket.label + "\\n" + tip) + '" style="height:' + ((item.value / total) * 100) + "%;background:" + COLORS[index % COLORS.length] + '"></button>';
       }).join("");
       return '<div class="col" title="' + esc(bucket.label + "\\n" + tip) + '">' +
-        (showValues ? '<span class="v">' + esc(fmt("output_tokens", total)) + "</span>" : "") +
+        (showValues ? '<span class="v">' + esc(fmt(totalMeasure, total)) + "</span>" : "") +
         (height ? '<div class="stack" style="height:' + height + '%">' + parts + "</div>" : "") + "</div>";
     }
     const bars = (bucket.series || []).map(function (item, index) {
@@ -1237,13 +1206,14 @@ function groupedBarsHtml(buckets) {
 
 function lineHtml(component, series) {
   let max = 0;
-  series.forEach(function (line) { line.points.forEach(function (point) { if ((point.value || 0) > max) max = point.value; }); });
-  const empty = max === 0;
-  const scale = max || 1;
+  let min = 0;
+  series.forEach(function (line) { line.points.forEach(function (point) { max = Math.max(max, point.value || 0); min = Math.min(min, point.value || 0); }); });
+  const empty = max === 0 && min === 0;
+  const scale = (max - min) || 1;
   const first = series[0] ? series[0].points : [];
   const count = first.length;
   const xOf = function (index) { return count <= 1 ? 50 : (index / (count - 1)) * 100; };
-  const yOf = function (value) { return 100 - (value / scale) * 88; };
+  const yOf = function (value) { return 100 - ((value - min) / scale) * 88; };
   const shapes = series.map(function (line, index) {
     const color = COLORS[index % COLORS.length];
     const segments = [];
@@ -1319,7 +1289,7 @@ function tableHtml(component, rows) {
   const cols = "22px minmax(0, 1fr) " + widths.map(function (width) { return width + "px"; }).join(" ");
   const least = "min-width:" + widths.reduce(function (sum, width) { return sum + width + 10; }, measures.length > 4 ? 218 : 128) + "px";
   const heads = measures.map(function (measure) { return '<span class="val">' + esc(labelOf(measure)) + "</span>"; }).join("");
-  return '<div class="table"><div class="thead" style="grid-template-columns:' + cols + ";" + least + '"><span>#</span><span>' + esc(component.list_records ? "记录" : dimLabel(component.dataset, component.split)) + "</span>" + heads + '</div><div class="tbody" style="' + least + '">' +
+  return '<div class="table"><div class="thead" style="grid-template-columns:' + cols + ";" + least + '"><span>#</span><span>' + esc(component.table ? component.group_label : component.list_records ? "记录" : dimLabel(component.dataset, component.split)) + "</span>" + heads + '</div><div class="tbody" style="' + least + '">' +
     rows.map(function (row, index) {
       const fill = showFill && row.value ? '<i class="fill" style="width:' + ((row.value / max) * 100) + '%"></i>' : "";
       const cells = measures.map(function (measure) {
@@ -2063,7 +2033,7 @@ function bindChart(card, component) {
         window.regenic.openRecord({ target: node.dataset.target, record_id: node.dataset.id, thread_id: node.dataset.thread || undefined });
         return;
       }
-      openDetail(component, node.dataset.key, node.dataset.series || "");
+      openDetail(component, node.dataset.key, node.dataset.series || "", (GROUPS[component.id] || {})[node.dataset.key]);
     };
   });
 }
@@ -2142,7 +2112,7 @@ function removeComponent(component) {
   current.layout = current.layout.filter(function (cell) { return cell.component_id !== component.id; });
   persist();
   query();
-  toast("已移除「" + (component.title || labelOf(component.measure)) + "」", "撤销", function () {
+  toast("已移除「" + (component.title || autoTitle(component)) + "」", "撤销", function () {
     board.components = before.components;
     board.layout = before.layout;
     if (current === board) { persist(); query(); }
@@ -2157,115 +2127,9 @@ function closePanels() {
   $("#scrim").classList.remove("on");
   $("#drawer").classList.remove("on");
   $("#sheet").classList.remove("on");
-  $("#prices").classList.remove("on");
 }
 $("#scrim").onclick = closePanels;
 
-/** The price panel may open on top of the component drawer; closing it goes back there. */
-function closePrices() {
-  $("#prices").classList.remove("on");
-  if (!$("#drawer").classList.contains("on")) $("#scrim").classList.remove("on");
-}
-async function openPrices() {
-  const results = await Promise.all([api("/api/recipes"), api("/api/prices")]);
-  if (Array.isArray(results[0])) RECIPES = results[0];
-  if (results[1].error) return toast(results[1].error);
-  PRICES = results[1];
-  const rows = RECIPES.filter(function (recipe) { return recipe.runs > 0 || PRICES.recipes[recipe.recipe_id]; })
-    .sort(function (left, right) { return right.runs - left.runs; });
-  // Saved prices without a row belong to another kernel's recipes. They stay out of sight and are kept on save.
-  const kept = {};
-  Object.keys(PRICES.recipes).forEach(function (id) {
-    if (!rows.some(function (recipe) { return recipe.recipe_id === id; })) kept[id] = PRICES.recipes[id];
-  });
-  let currency = PRICES.currency;
-  const keptCount = Object.keys(kept).length;
-  const paintCurrency = function () {
-    $("#p-currency-hint").hidden = currency === PRICES.currency || keptCount === 0;
-    $("#p-currency-hint").textContent = "其他核心的 " + keptCount + " 条链路单价也会按" + (currency === "USD" ? "美元" : "人民币") + "计算，数字不会换算。";
-    document.querySelectorAll("#p-currency button").forEach(function (button) {
-      button.classList.toggle("on", button.dataset.v === currency);
-      button.onclick = function () { currency = button.dataset.v; paintCurrency(); };
-    });
-  };
-  paintCurrency();
-  $("#p-error").textContent = "";
-  const cells = function (price) {
-    return '<div class="price-cells">' + PRICE_FIELDS.map(function (field) {
-      return "<label>" + field[1] + '<input class="text" type="text" inputmode="decimal" autocomplete="off" data-price="' + field[0] + '" value="' + (price[field[0]] == null ? "" : price[field[0]]) + '"></label>';
-    }).join("") + "</div>";
-  };
-  $("#p-rows").innerHTML = '<div class="price-row" data-default><div class="price-name"><span>默认单价</span></div>' +
-    '<p class="price-hint">没有单独填写的链路都用这一组。默认单价和币种在切换核心后仍然有效。</p>' + cells(PRICES.default || {}) + "</div>" +
-    rows.map(function (recipe) {
-      const name = recipe.deleted ? "已删除的链路 …" + recipe.recipe_id.slice(-6) : recipe.name;
-      return '<div class="price-row" data-recipe="' + esc(recipe.recipe_id) + '"><div class="price-name"><span title="' + esc(recipe.name) + '">' + esc(name) + "</span>" +
-        (rows.length > 1 ? '<button type="button" data-copy-price>用到全部链路</button>' : "") + "</div>" + cells(PRICES.recipes[recipe.recipe_id] || {}) + "</div>";
-    }).join("");
-  const priceInput = function (row, field) { return row.querySelector('[data-price="' + field[0] + '"]'); };
-  const isEmpty = function (row) { return PRICE_FIELDS.every(function (field) { return priceInput(row, field).value.trim() === ""; }); };
-  /** An empty recipe shows the default it will use. */
-  const paintPlaceholders = function () {
-    const base = $("#p-rows").querySelector("[data-default]");
-    $("#p-rows").querySelectorAll(".price-row").forEach(function (row) {
-      const inherits = row !== base && isEmpty(row) && !isEmpty(base);
-      PRICE_FIELDS.forEach(function (field) {
-        const value = inherits ? priceInput(base, field).value.trim() : "";
-        priceInput(row, field).placeholder = value ? "默认 " + value : field[2] ? "未填" : "可不填";
-      });
-    });
-  };
-  paintPlaceholders();
-  $("#p-rows").querySelectorAll("input").forEach(function (input) {
-    input.oninput = function () { input.classList.remove("wrong"); $("#p-error").textContent = ""; paintPlaceholders(); };
-  });
-  $("#p-rows").querySelectorAll("[data-copy-price]").forEach(function (button) {
-    button.onclick = function () {
-      const from = button.closest(".price-row");
-      PRICE_FIELDS.forEach(function (field) {
-        const value = priceInput(from, field).value;
-        $("#p-rows").querySelectorAll("[data-recipe]").forEach(function (row) { priceInput(row, field).value = value; priceInput(row, field).classList.remove("wrong"); });
-      });
-      $("#p-error").textContent = "";
-      paintPlaceholders();
-    };
-  });
-  $("#p-save").onclick = async function () {
-    const recipes = Object.assign({}, kept);
-    let fallback = null;
-    let problem = "";
-    $("#p-rows").querySelectorAll(".price-row").forEach(function (row) {
-      const price = {};
-      const inputs = PRICE_FIELDS.map(function (field) { return { field: field, input: priceInput(row, field) }; });
-      const used = !isEmpty(row);
-      inputs.forEach(function (item) {
-        const text = item.input.value.trim();
-        const value = Number(text);
-        const wrong = text === "" ? used && item.field[2] : !(isFinite(value) && value >= 0 && value <= 1000000);
-        item.input.classList.toggle("wrong", wrong);
-        if (wrong) problem = problem || (text === "" ? "标红的单价还没有填" : "标红的单价不是有效数字");
-        else if (text !== "") price[item.field[0]] = value;
-      });
-      if (used && row.dataset.recipe) recipes[row.dataset.recipe] = price;
-      else if (used) fallback = price;
-    });
-    $("#p-error").textContent = problem;
-    if (problem) return;
-    const saved = await api("/api/prices", "PUT", { currency: currency, default: fallback, recipes: recipes });
-    if (saved.error) { $("#p-error").textContent = saved.error; return; }
-    PRICES = saved;
-    closePrices();
-    if ($("#drawer").classList.contains("on")) schedulePreview();
-    query();
-    toast("单价已保存");
-  };
-  openPanel("#prices");
-}
-document.querySelectorAll("[data-close-prices]").forEach(function (button) {
-  if (!button.textContent) button.innerHTML = ICON.close;
-  button.onclick = closePrices;
-});
-$("#d-prices").onclick = openPrices;
 
 function openDrawer(component) {
   creating = !component;
@@ -2294,6 +2158,33 @@ function paintDrawer() {
       paintDrawer();
     };
   });
+  const fromTable = Boolean(draftComponent.table);
+  document.querySelectorAll("#d-origin button").forEach(function (button) {
+    button.classList.toggle("on", (button.dataset.v === "table") === fromTable);
+    button.onclick = function () {
+      if ((button.dataset.v === "table") === fromTable) return;
+      if (fromTable) {
+        const fresh = { id: draftComponent.id, title: "", dataset: "work_runs", measure: "run_count", presentation: type };
+        draftComponent = fresh;
+      } else {
+        draftComponent.title = "";
+        pickTable(draftComponent, "work_runs");
+      }
+      sanitize(draftComponent);
+      paintDrawer();
+    };
+  });
+  document.querySelector('#types [data-type="list"]').hidden = fromTable;
+  $("#f-table").hidden = !fromTable;
+  if (fromTable) {
+    ["measure", "mode", "split", "grain", "list", "lsource", "lfields", "lsort", "lrange", "litem", "lrun"].forEach(function (name) { $("#f-" + name).hidden = true; });
+    $("#f-title").hidden = false;
+    $("#d-title").value = draftComponent.title || "";
+    $("#d-title").placeholder = autoTitle(draftComponent);
+    paintTableDrawer();
+    schedulePreview();
+    return;
+  }
   const groups = {};
   MEASURES.forEach(function (row) {
     if (type === "pie" && !row[3]) return;
@@ -2304,7 +2195,6 @@ function paintDrawer() {
   $("#d-measures").hidden = !multi;
   $("#d-measure-hint").hidden = !multi;
   $("#d-measure-hint").textContent = type === "table" ? "可以多选，每个指标一列" : "同一类才能一起选";
-  $("#d-prices").hidden = chosenMeasures().indexOf("token_cost") < 0;
   if (multi) paintMeasureChecks(groups);
   else {
     $("#d-measure").innerHTML = Object.keys(groups).map(function (dataset) {
@@ -2354,6 +2244,7 @@ function paintDrawer() {
   schedulePreview();
 }
 function sanitize(component) {
+  if (component.table) return sanitizeTable(component);
   if (component.presentation === "list") {
     component.dataset = "conversations";
     component.measure = LIST_MEASURE;
@@ -2471,7 +2362,8 @@ function schedulePreview() {
   clearTimeout(previewTimer);
   previewTimer = setTimeout(async function () {
     const component = JSON.parse(JSON.stringify(draftComponent));
-    component.title = component.title || labelOf(component.measure);
+    dropUnfinished(component);
+    component.title = component.title || autoTitle(component);
     const board = draft();
     board.components = [component];
     board.layout = [{ component_id: component.id, x: 0, y: 0, w: 12, h: 4 }];
@@ -2732,8 +2624,9 @@ $("#d-delete").onclick = function () {
 };
 $("#d-apply").onclick = function () {
   if (draftComponent.presentation === "list") delete draftComponent.title;
-  else draftComponent.title = $("#d-title").value.trim() || labelOf(draftComponent.measure);
+  else draftComponent.title = $("#d-title").value.trim() || autoTitle(draftComponent);
   sanitize(draftComponent);
+  dropUnfinished(draftComponent);
   delete listOffsets[listKey(draftComponent.id)];
   delete viewEdits[listKey(draftComponent.id)];
   if (creating) {
@@ -2751,13 +2644,13 @@ $("#d-apply").onclick = function () {
   query();
 };
 
-async function openDetail(component, key, seriesKey) {
+async function openDetail(component, key, seriesKey, label) {
   const body = await api("/api/detail", "POST", Object.assign({ component_id: component.id, key: key, series_key: seriesKey }, draft()));
-  $("#sheet-title").textContent = (component.title || labelOf(component.measure)) + (key && key !== "all" ? " · " + axisLabel(key === "other" ? "其他" : key) : "");
+  $("#sheet-title").textContent = (component.title || autoTitle(component)) + (key && key !== "all" ? " · " + (label || axisLabel(key === "other" ? "其他" : key)) : "");
   const items = body.items || [];
   $("#sheet-body").innerHTML = items.length
     ? items.map(function (item) {
-        return '<button type="button" data-target="' + esc(item.target) + '" data-id="' + esc(item.record_id) + '" data-thread="' + esc(item.thread_id || "") + '"><span class="lbl">' + esc(item.label) + "</span><time>" + esc(clock(item.at)) + "</time></button>";
+        return '<button type="button" data-target="' + esc(item.target) + '" data-id="' + esc(item.record_id) + '" data-thread="' + esc(item.thread_id || "") + '"><span class="lbl">' + esc(item.label) + "</span>" + (item.format !== undefined && item.value != null ? '<b class="num">' + esc(formatNumber(item.value, item.format)) + "</b>" : "") + "<time>" + esc(clock(item.at)) + "</time></button>";
       }).join("") + (body.total > items.length ? '<p class="caption">共 ' + body.total + " 条，显示前 " + items.length + " 条</p>" : "")
     : blank(body.error || "没有明细");
   document.querySelectorAll("#sheet-body button").forEach(function (button) {
@@ -2787,7 +2680,7 @@ function paintMenu() {
   const items = [
     '<button type="button" data-m="rename">' + ICON.rename + "重命名</button>",
     '<button type="button" data-m="copy">' + ICON.copy + "复制仪表盘</button>",
-    '<button type="button" data-m="prices">' + ICON.price + "token 单价</button>"
+    '<button type="button" data-m="tables">' + ICON.table + "数据表</button>"
   ];
   if (current.builtin) items.push('<button type="button" data-m="reset">' + ICON.reset + "恢复默认布局</button>");
   else items.push('<div class="sep"></div><button type="button" class="danger' + (deleteArmed ? " armed" : "") + '" data-m="delete">' + ICON.trash + (deleteArmed ? "再点一次确认删除" : "删除仪表盘") + "</button>");
@@ -2800,7 +2693,7 @@ async function menuAction(action) {
   if (action === "rename") return startRename(current.id);
   if (action === "delete" && !deleteArmed) { deleteArmed = true; paintMenu(); return; }
   closeMenu();
-  if (action === "prices") return openPrices();
+  if (action === "tables") return openTables("");
   if (action === "copy") {
     const copied = await api("/api/boards/" + encodeURIComponent(current.id) + "/copy", "POST");
     if (copied.error) return toast(copied.error);
@@ -2839,12 +2732,17 @@ $("#more").onclick = function (event) {
 };
 document.addEventListener("click", function (event) { if (!event.target.closest("#menu")) closeMenu(); });
 document.addEventListener("keydown", function (event) {
-  if (event.key === "Escape") { closeMenu(); closePanels(); }
+  if (event.key !== "Escape" || document.querySelector(".apop")) return;
+  if (document.querySelector(".task")) { document.querySelector(".task").remove(); return; }
+  if (!$("#t-field").hidden && $("#tables").classList.contains("on")) { $("#tf-close").click(); return; }
+  if ($("#tables").classList.contains("on")) { closeTables(); return; }
+  closeMenu();
+  closePanels();
 });
 
 $("#add").onclick = function () { openDrawer(null); };
 document.addEventListener("pointerdown", function (event) {
-  if (event.target.closest(".apop, .afilter, .hmenu, .gfilter")) return;
+  if (event.target.closest(".apop, .afilter, .hmenu, .gfilter, [data-cell]")) return;
   closeFilterPopovers();
 });
 document.addEventListener("keydown", function (event) {
@@ -2891,7 +2789,7 @@ setInterval(function () {
     const caughtUp = next.caught_up_at !== status.caught_up_at;
     status = next;
     paintSync();
-    const busy = $("#drawer").classList.contains("on") || $(".dragging") || renamingId !== null;
+    const busy = $("#drawer").classList.contains("on") || $("#tables").classList.contains("on") || $(".dragging") || renamingId !== null;
     if (caughtUp && current && !busy) query();
   });
 }, 15000);

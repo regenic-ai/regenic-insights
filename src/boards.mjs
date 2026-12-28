@@ -2,6 +2,7 @@ import { randomBytes } from "node:crypto";
 import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { dirname } from "node:path";
 import { LIST_BASE_COLUMNS, LIST_BASE_COLUMNS_REV } from "./catalog.mjs";
+import { moveCostMeasure } from "./prices.mjs";
 import { migrateListBaseColumns, migrateListFrozenColumns, validateBoard, BoardError } from "./query.mjs";
 
 const RESERVED = new Set(["automation", "conversations", "rules"]);
@@ -53,9 +54,8 @@ export function builtinBoards() {
       ["rate", "失败率", "work_runs", "failure_rate", "number"],
       ["by_recipe", "按链路", "work_runs", "run_count", "table", {
         split: "recipe_id",
-        measures: ["completed_count", "failed_count", "uncached_input_tokens", "cache_read_tokens", "output_tokens", "token_cost"],
+        measures: ["completed_count", "failed_count", "uncached_input_tokens", "cache_read_tokens", "output_tokens"],
       }],
-      ["daily_cost", "每日估算金额", "work_runs", "token_cost", "bar", { grain: "day" }],
       ["daily_runs", "每日运行", "work_runs", "run_count", "bar", { grain: "day", measures: ["completed_count", "failed_count"] }],
       ["orchestration", "会话编排列表", "conversations", "orchestration", "list", {
         sort: "failed_count",
@@ -68,20 +68,23 @@ export function builtinBoards() {
       ["failed", 6, 0, 3, 2],
       ["rate", 9, 0, 3, 2],
       ["by_recipe", 0, 2, 12, 3],
-      ["daily_cost", 0, 5, 6, 5],
-      ["daily_runs", 6, 5, 6, 5],
+      ["daily_runs", 0, 5, 12, 5],
       ["orchestration", 0, 10, 12, 8],
     ]),
   };
 }
 
-/** `ready` is false while the analysis database is being rebuilt; call `databaseReady` once it is done. */
-export function openBoards(path, database, ready = true) {
+/**
+ * `ready` is false while the analysis database is being rebuilt; call `databaseReady` once it is done.
+ * `costKept` says whether components that showed the old cost measure can read a field instead.
+ */
+export function openBoards(path, database, ready = true, costKept = false) {
   const boards = load(path);
   const records = () => (ready ? database : false);
   const migrate = () => {
     let migrated = false;
     for (const board of Object.values(boards)) {
+      if (moveCostMeasure(board, costKept)) migrated = true;
       for (const component of board.components || []) {
         if (migrateListBaseColumns(component)) migrated = true;
         if (migrateListFrozenColumns(component, board.filter, records())) migrated = true;

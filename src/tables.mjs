@@ -1,0 +1,390 @@
+import { randomBytes } from "node:crypto";
+import { existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
+import { dirname } from "node:path";
+import { AGGREGATES, dependencies, LOOKUP_OPERATORS, namesToIds, SYSTEM_IDS, SYSTEM_NAMES } from "./compute.mjs";
+import { CellError, parseFormula } from "./formula.mjs";
+import { BoardError } from "./shared.mjs";
+
+export const STORED_TYPES = ["text", "number", "select", "date", "checkbox", "link"];
+export const FIELD_TYPES = [...STORED_TYPES, "lookup", "formula"];
+export const FORMATTERS = ["digital", "digital_without_separator", "percentage_rounded", "cyn_rounded", "dollar_rounded"];
+const MAX_TABLES = 20;
+const MAX_FIELDS = 40;
+const MAX_ROWS = 2000;
+const MAX_TEXT = 2000;
+const NUMBER_LIMIT = 1e15;
+
+function newId(prefix) {
+  return `${prefix}_${randomBytes(6).toString("hex")}`;
+}
+
+function cleanName(value, label) {
+  const name = typeof value === "string" ? value.trim() : "";
+  if (!name) throw new BoardError(`${label}不能为空`);
+  if (name.length > 60) throw new BoardError(`${label}最长 60 个字`);
+  if (/[[\]\n]/.test(name)) throw new BoardError(`${label}不能包含 [ 或 ]`);
+  if (name.startsWith("$")) throw new BoardError(`${label}不能以 $ 开头`);
+  return name;
+}
+
+export function cleanFormat(value) {
+  if (value == null) return {};
+  if (typeof value !== "object" || !FORMATTERS.includes(value.formatter)) throw new BoardError("数字格式不合法");
+  if (value.precision != null && !(Number.isInteger(value.precision) && value.precision >= 0 && value.precision <= 9)) throw new BoardError("小数位只能是 0 到 9");
+  return { format: { formatter: value.formatter, ...(value.precision == null ? {} : { precision: value.precision }) } };
+}
+
+function cleanLookup(input, table, schema) {
+  const from = schema.get(input.from);
+  if (!from) throw new BoardError("请选择从哪张表查找");
+  if (!from.byId.has(input.select)) throw new BoardError("请选择要取哪个字段");
+  if (!AGGREGATES.includes(input.aggregate)) throw new BoardError("请选择汇总方式");
+  if (!Array.isArray(input.where) || input.where.length < 1 || input.where.length > 10) throw new BoardError("查找引用要有 1 到 10 个条件");
+  const where = input.where.map((condition) => {
+    if (!from.byId.has(condition?.field_id)) throw new BoardError("有一个条件还没有选字段");
+    if (!LOOKUP_OPERATORS.includes(condition.operator)) throw new BoardError("查找条件不合法");
+    if (condition.operator === "empty" || condition.operator === "non_empty") return { field_id: condition.field_id, operator: condition.operator };
+    if (condition.value?.type === "field_ref") {
+      if (!table.byId.has(condition.value.field_id)) throw new BoardError("有一个条件还没有选要比较的字段");
+      return { field_id: condition.field_id, operator: condition.operator, value: { type: "field_ref", field_id: condition.value.field_id } };
+    }
+    const value = condition.value?.value;
+    if (condition.value?.type !== "constant" || !["string", "number", "boolean"].includes(typeof value) || value === "") throw new BoardError("有一个条件还没有填写要比较的值");
+    if (typeof value === "string" && value.length > 200) throw new BoardError("条件里的文字最长 200 个字");
+    return { field_id: condition.field_id, operator: condition.operator, value: { type: "constant", value } };
+  });
+  return { from: input.from, select: input.select, conjunction: input.conjunction === "or" ? "or" : "and", where, aggregate: input.aggregate };
+}
+
+/** Checks one field against the tables as they are now and returns what to store. */
+export function cleanField(input, table, schema) {
+  if (!input || typeof input !== "object") throw new BoardError("字段不合法");
+  const existing = table.byId.get(input.id);
+  if (existing?.system) throw new BoardError("来自 Regenic 的字段不能修改");
+  const name = cleanName(input.name, "字段名");
+  if (table.fields.some((field) => field.name === name && field.id !== input.id)) throw new BoardError(`已经有一个叫「${name}」的字段`);
+  if (!FIELD_TYPES.includes(input.type)) throw new BoardError("字段类型不合法");
+  const computed = input.type === "lookup" || input.type === "formula";
+  if (table.system && !computed) throw new BoardError("系统表只能添加查找引用和公式，原始数据不能改");
+  const base = { id: existing?.id ?? newId("f"), name, type: input.type };
+  if (table.primary?.id === base.id && computed) throw new BoardError("第一个字段用来标识这一行，不能是公式或查找引用");
+  if (input.type === "select") {
+    const options = [...new Set((Array.isArray(input.options) ? input.options : []).map((option) => String(option).trim()).filter(Boolean))];
+    if (!options.length || options.length > 100 || options.some((option) => option.length > 60)) throw new BoardError("单选要有 1 到 100 个选项，每个最长 60 个字");
+    return { ...base, options };
+  }
+  if (input.type === "link") {
+    if (!schema.has(input.link_table) && existing?.link_table !== input.link_table) throw new BoardError("请选择要关联的表");
+    if (table.primary?.id === base.id && !SYSTEM_IDS.includes(input.link_table)) throw new BoardError("第一个字段只能关联系统表");
+    return { ...base, link_table: input.link_table };
+  }
+  if (input.type === "lookup") return { ...base, ...cleanLookup(input, table, schema), ...cleanFormat(input.format) };
+  if (input.type === "formula") {
+    try {
+      const expression = namesToIds(String(input.expression ?? ""), table);
+      parseFormula(expression);
+      return { ...base, expression, ...cleanFormat(input.format) };
+    } catch (error) {
+      if (error instanceof CellError) throw new BoardError(error.message);
+      throw error;
+    }
+  }
+  return { ...base, ...(input.type === "number" ? cleanFormat(input.format) : {}) };
+}
+
+function computedFields(data) {
+  const found = [];
+  for (const [tableId, fields] of Object.entries(data.system)) for (const field of fields) found.push({ tableId, field });
+  for (const table of data.tables) for (const field of table.fields) found.push({ tableId: table.id, field });
+  return found.filter((item) => item.field.type === "lookup" || item.field.type === "formula");
+}
+
+/** "「运行」表的「输出金额」", so the user knows where to look. */
+function placeOf(data, item) {
+  return `「${SYSTEM_NAMES.get(item.tableId) ?? data.tables.find((table) => table.id === item.tableId)?.name ?? ""}」表的「${item.field.name}」`;
+}
+
+/** Computed fields that stop working without this table or field, including those that only read it through another one. */
+export function dependents(data, tableId, fieldId) {
+  const lost = new Set([fieldId ? `${tableId}/${fieldId}` : tableId]);
+  const others = computedFields(data).filter((item) => fieldId || item.tableId !== tableId);
+  const found = fieldId ? [] : data.tables.filter((table) => table.id !== tableId)
+    .flatMap((table) => table.fields.filter((field) => field.link_table === tableId).map((field) => ({ tableId: table.id, field })))
+    .map((item) => ({ key: `${item.tableId}/${item.field.id}`, place: placeOf(data, item) }));
+  for (const item of found) lost.add(item.key);
+  for (let grew = true; grew;) {
+    grew = false;
+    for (const item of others) {
+      const key = `${item.tableId}/${item.field.id}`;
+      if (lost.has(key)) continue;
+      if (!lost.has(item.field.from) && !dependencies(item.tableId, item.field).some((used) => lost.has(used))) continue;
+      lost.add(key);
+      found.push({ key, place: placeOf(data, item) });
+      grew = true;
+    }
+  }
+  return found;
+}
+
+/** Refuses a field that would end up depending on itself, in the same table or through others. */
+export function checkCycle(data, tableId, field) {
+  const uses = new Map(computedFields(data).map((item) => [`${item.tableId}/${item.field.id}`, dependencies(item.tableId, item.field)]));
+  const start = `${tableId}/${field.id}`;
+  uses.set(start, dependencies(tableId, field));
+  const seen = new Set();
+  const pending = [...uses.get(start)];
+  while (pending.length) {
+    const key = pending.pop();
+    if (key === start) throw new BoardError("这个字段绕了一圈又用到了自己，算不出来");
+    if (seen.has(key)) continue;
+    seen.add(key);
+    pending.push(...(uses.get(key) ?? []));
+  }
+}
+
+function cleanCell(field, value) {
+  if (value == null || value === "") return null;
+  if (field.type === "number") {
+    if (typeof value !== "number" || !Number.isFinite(value) || Math.abs(value) > NUMBER_LIMIT) throw new BoardError(`「${field.name}」要填数字`);
+    return value;
+  }
+  if (field.type === "checkbox") return value === true ? true : null;
+  if (typeof value !== "string" || value.length > MAX_TEXT) throw new BoardError(`「${field.name}」的内容不合法或太长`);
+  if (field.type === "date") {
+    const real = /^\d{4}-\d{2}-\d{2}$/.test(value) && !Number.isNaN(Date.parse(value)) && new Date(value).toISOString().startsWith(value);
+    if (!real) throw new BoardError(`「${field.name}」要填日期`);
+  }
+  if (field.type === "select" && !field.options.includes(value)) throw new BoardError(`「${field.name}」没有「${value}」这个选项`);
+  return value;
+}
+
+/** What a cell becomes when its field changes type, or null when it has no counterpart. `value` is the old cell, `text` how it was shown. */
+function convertCell(field, value, text, recordOf) {
+  const shown = text.trim();
+  let next = null;
+  if (field.type === "text") next = value === false ? null : text;
+  else if (field.type === "number") {
+    const digits = shown.replace(/[,，\s¥￥$]/g, "");
+    next = typeof value === "number" ? value : typeof value === "boolean" || digits === "" || !Number.isFinite(Number(digits)) ? null : Number(digits);
+  } else if (field.type === "date") {
+    const day = typeof value === "number" ? null : shown.match(/^(\d{4})[-/.年](\d{1,2})[-/.月](\d{1,2})(?!\d)/);
+    next = day && `${day[1]}-${day[2].padStart(2, "0")}-${day[3].padStart(2, "0")}`;
+  } else if (field.type === "checkbox") next = value === true || /^(是|true|yes|1)$/i.test(shown);
+  else if (field.type === "select") next = shown;
+  else if (field.type === "link") next = recordOf(shown);
+  try {
+    return cleanCell(field, next);
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * Table definitions and hand-typed rows, next to the boards. Rebuilding the analysis database leaves them alone.
+ * `initial` supplies the first definitions and is only asked when this file does not exist yet.
+ */
+export function openTables(path, { initial = () => null } = {}) {
+  let data = read(path);
+  let revision = 0;
+  let undoable = null;
+  const own = (tableId) => {
+    const table = data.tables.find((item) => item.id === tableId);
+    if (!table) throw new BoardError(SYSTEM_IDS.includes(tableId) ? "系统表的数据来自 Regenic，不能修改" : "这张数据表已经不存在", 404);
+    return table;
+  };
+  /** Applies a change to a copy and keeps it only once it is on disk. */
+  const commit = (change) => {
+    const next = structuredClone(data);
+    const result = change(next);
+    mkdirSync(dirname(path), { recursive: true });
+    const draft = `${path}.tmp`;
+    writeFileSync(draft, JSON.stringify(next));
+    renameSync(draft, path);
+    data = next;
+    revision += 1;
+    return result;
+  };
+  /** Same as commit, and hands back a token that takes the change back while nothing else has changed. */
+  const commitUndoable = (change) => {
+    const before = data;
+    commit(change);
+    undoable = { token: newId("u"), revision, before };
+    return undoable.token;
+  };
+  if (!data) {
+    data = initial() ?? { tables: [], system: {} };
+    commit(() => {});
+  }
+  const tableIn = (next, tableId) => next.tables.find((item) => item.id === tableId);
+
+  return {
+    get data() {
+      return data;
+    },
+    get revision() {
+      return revision;
+    },
+    createTable(name) {
+      const title = cleanName(name, "表名");
+      if (data.tables.length >= MAX_TABLES) throw new BoardError(`最多建 ${MAX_TABLES} 张表`);
+      const table = {
+        id: newId("t"),
+        name: title,
+        fields: [{ id: newId("f"), name: "名称", type: "text" }, { id: newId("f"), name: "数值", type: "number" }],
+        rows: [],
+      };
+      return commit((next) => {
+        checkTableName(next, title);
+        next.tables.push(table);
+        return table;
+      });
+    },
+    renameTable(tableId, name) {
+      own(tableId);
+      const title = cleanName(name, "表名");
+      commit((next) => {
+        checkTableName(next, title, tableId);
+        tableIn(next, tableId).name = title;
+      });
+    },
+    removeTable(tableId) {
+      const table = own(tableId);
+      return commitUndoable((next) => {
+        next.tables = next.tables.filter((item) => item.id !== tableId);
+        next.removed = { ...next.removed, [tableId]: table.name, ...Object.fromEntries(table.fields.map((field) => [`${tableId}/${field.id}`, field.name])) };
+      });
+    },
+    undo(token) {
+      if (!undoable || undoable.token !== token || undoable.revision !== revision) throw new BoardError("后面又有新的修改，不能撤销了");
+      const { before } = undoable;
+      undoable = null;
+      commit((next) => {
+        for (const key of Object.keys(next)) delete next[key];
+        Object.assign(next, structuredClone(before));
+      });
+    },
+    /**
+     * Adds or changes a field. When the type or the linked table changes, `engine` reads the old cells so they can be converted;
+     * the answer then says how many could not be, and carries a token to take the change back.
+     */
+    saveField(tableId, input, schema, engine) {
+      const table = schema.get(tableId);
+      if (!table) throw new BoardError("这张数据表已经不存在", 404);
+      const old = table.byId.get(input?.id);
+      const changed = Boolean(old) && !table.system && (old.type !== input.type || (old.type === "link" && old.link_table !== input.link_table));
+      const cells = !changed || !engine ? [] : engine.rows(tableId).map((row) => {
+        const value = engine.value(tableId, row, old.id);
+        return { rowId: row.id, value, text: value == null || value === false || value instanceof CellError ? "" : engine.text(value) };
+      }).filter((cell) => cell.text.trim());
+      if (changed && input.type === "select" && !(input.options ?? []).some((option) => String(option).trim())) {
+        input = { ...input, options: [...new Set(cells.map((cell) => cell.text.trim()))].filter((text) => text.length <= 60).slice(0, 100) };
+      }
+      const field = cleanField(input, table, schema);
+      const isNew = !table.byId.has(field.id);
+      if (isNew && table.fields.filter((item) => !item.system).length >= MAX_FIELDS) throw new BoardError(`一张表最多添加 ${MAX_FIELDS} 个字段`);
+      if (field.type === "lookup" || field.type === "formula") checkCycle(data, tableId, field);
+      if (changed) {
+        const records = new Map();
+        // Two records with one name leave no way to tell which was meant.
+        if (field.type === "link" && cells.length) for (const { id, text } of engine.options(field.link_table, "", Infinity)) records.set(text.trim(), records.has(text.trim()) ? null : id);
+        const stored = STORED_TYPES.includes(field.type);
+        const kept = new Map(stored ? cells.map((cell) => [cell.rowId, convertCell(field, cell.value, cell.text, (text) => records.get(text) ?? null)]) : []);
+        const undo = commitUndoable((next) => {
+          const target = tableIn(next, tableId);
+          target.fields[target.fields.findIndex((item) => item.id === field.id)] = field;
+          for (const row of target.rows) {
+            if (kept.get(row.id) == null) delete row.cells[field.id];
+            else row.cells[field.id] = kept.get(row.id);
+          }
+        });
+        return { id: field.id, undo, lost: STORED_TYPES.includes(old.type) ? cells.filter((cell) => kept.get(cell.rowId) == null).length : 0 };
+      }
+      return commit((next) => {
+        const target = table.system ? (next.system[tableId] ??= []) : tableIn(next, tableId).fields;
+        const at = target.findIndex((item) => item.id === field.id);
+        if (at < 0) target.push(field);
+        else target[at] = field;
+        if (field.type === "select" && !isNew) {
+          for (const row of tableIn(next, tableId).rows) if (row.cells[field.id] != null && !field.options.includes(row.cells[field.id])) delete row.cells[field.id];
+        }
+        return field;
+      });
+    },
+    removeField(tableId, fieldId, schema) {
+      const table = schema.get(tableId);
+      const field = table?.byId.get(fieldId);
+      if (!field) throw new BoardError("这个字段已经不存在", 404);
+      if (field.system) throw new BoardError("来自 Regenic 的字段不能删除");
+      if (table.primary.id === fieldId) throw new BoardError("第一个字段用来识别每一行，不能单独删除。可以改名，或删除整张表");
+      return commitUndoable((next) => {
+        next.removed = { ...next.removed, [`${tableId}/${fieldId}`]: field.name };
+        if (table.system) {
+          next.system[tableId] = next.system[tableId].filter((item) => item.id !== fieldId);
+          return;
+        }
+        const target = tableIn(next, tableId);
+        target.fields = target.fields.filter((item) => item.id !== fieldId);
+        for (const row of target.rows) delete row.cells[fieldId];
+      });
+    },
+    addRow(tableId, cells = {}) {
+      const table = own(tableId);
+      if (table.rows.length >= MAX_ROWS) throw new BoardError(`一张表最多 ${MAX_ROWS} 行`);
+      const row = { id: newId("r"), cells: {} };
+      writeCells(table, row, cells);
+      return commit((next) => {
+        tableIn(next, tableId).rows.push(row);
+        return row;
+      });
+    },
+    saveRow(tableId, rowId, cells) {
+      const table = own(tableId);
+      if (!table.rows.some((row) => row.id === rowId)) throw new BoardError("这一行已经不存在", 404);
+      return commit((next) => {
+        const row = tableIn(next, tableId).rows.find((item) => item.id === rowId);
+        writeCells(table, row, cells);
+        return row;
+      });
+    },
+    removeRow(tableId, rowId) {
+      own(tableId);
+      return commitUndoable((next) => {
+        const table = tableIn(next, tableId);
+        table.rows = table.rows.filter((row) => row.id !== rowId);
+      });
+    },
+  };
+}
+
+function checkTableName(data, name, except) {
+  if (data.tables.some((table) => table.name === name && table.id !== except)) throw new BoardError(`已经有一张叫「${name}」的表`);
+}
+
+function writeCells(table, row, cells) {
+  if (!cells || typeof cells !== "object" || Array.isArray(cells)) throw new BoardError("这一行的内容不合法");
+  for (const [fieldId, value] of Object.entries(cells)) {
+    const field = table.fields.find((item) => item.id === fieldId);
+    if (!field) throw new BoardError("这个字段已经不存在");
+    if (!STORED_TYPES.includes(field.type)) throw new BoardError(`「${field.name}」是算出来的，不能直接填`);
+    const cell = cleanCell(field, value);
+    if (cell == null) delete row.cells[fieldId];
+    else row.cells[fieldId] = cell;
+  }
+}
+
+/** A damaged file is set aside instead of being overwritten, so hand-typed rows can still be recovered. */
+function read(path) {
+  if (!existsSync(path)) return null;
+  try {
+    const parsed = JSON.parse(readFileSync(path, "utf8"));
+    if (!Array.isArray(parsed.tables)) throw new Error("tables");
+    return { tables: parsed.tables, system: parsed.system && typeof parsed.system === "object" ? parsed.system : {}, removed: parsed.removed && typeof parsed.removed === "object" ? parsed.removed : {} };
+  } catch {
+    try {
+      renameSync(path, `${path}.damaged-${Date.now()}`);
+    } catch {
+      // The original stays where it is; the next save replaces it.
+    }
+    return null;
+  }
+}

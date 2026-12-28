@@ -6,7 +6,6 @@ import { test } from "node:test";
 import { builtinBoards, openBoards } from "../src/boards.mjs";
 import { attributeFields, attributeValues, BoardError, nearestRank, queryBoard, queryDetail, queryList, recipeOptions, recipeSummary, resolveRange, validateBoard } from "../src/query.mjs";
 import { pageHtml } from "../src/page.mjs";
-import { openPrices } from "../src/prices.mjs";
 import { openStore } from "../src/store.mjs";
 
 const now = new Date("2026-12-03T12:00:00.000Z");
@@ -1071,7 +1070,7 @@ test("summary tables compare measures that share one scale", () => {
   }
 });
 
-test("a summary table mixes counts, tokens and an estimated cost", () => {
+test("a summary table mixes counts and tokens", () => {
   const { store, root } = tempStore();
   try {
     const tokens = (record, values) => ({ ...record, record: { ...record.record, ...values } });
@@ -1085,27 +1084,16 @@ test("a summary table mixes counts, tokens and an estimated cost", () => {
       builtin: false,
       filter: { range: { kind: "relative", preset: "last_7_days" }, timezone: "UTC" },
       components: [
-        { id: "table", title: "链路", dataset: "work_runs", measure: "run_count", measures: ["failed_count", "uncached_input_tokens", "cache_read_tokens", "cache_write_tokens", "output_tokens", "token_cost"], presentation: "table", split: "recipe_id" },
-        { id: "total", title: "金额", dataset: "work_runs", measure: "token_cost", presentation: "number" },
+        { id: "table", title: "链路", dataset: "work_runs", measure: "run_count", measures: ["failed_count", "uncached_input_tokens", "cache_read_tokens", "cache_write_tokens", "output_tokens"], presentation: "table", split: "recipe_id" },
       ],
-      layout: [{ component_id: "table", x: 0, y: 0, w: 12, h: 4 }, { component_id: "total", x: 0, y: 4, w: 6, h: 2 }],
+      layout: [{ component_id: "table", x: 0, y: 0, w: 12, h: 4 }],
     };
-    const prices = { currency: "CNY", recipes: { "recipe-1": { uncached_input_tokens: 2, cache_read_tokens: 0.5, output_tokens: 8 } } };
-    const result = queryBoard(store.database, board, now, prices);
+    const result = queryBoard(store.database, board, now);
     assert.deepEqual(
       component(result, "table").rows.map((row) => [row.key, ...row.series.map((entry) => entry.value)]),
-      [["recipe-1", 3, 0, 2_000_000, 2_000_000, 10, 500_000, 7], ["recipe-2", 1, 1, 1_000_000, null, null, 0, null]],
+      [["recipe-1", 3, 0, 2_000_000, 2_000_000, 10, 500_000], ["recipe-2", 1, 1, 1_000_000, null, null, 0]],
     );
-    // r1 costs 2 + 1 + 4. r3 has no price and r4 wrote cache without a price for it, so neither is counted.
-    assert.equal(component(result, "total").value, 7);
-    assert.match(component(result, "total").note, /有 2 次运行缺少单价，没有计入/);
-    assert.equal(queryDetail(store.database, board, { component_id: "table", key: "recipe-1", series_key: "token_cost" }, now, prices).total, 1);
-    assert.equal(component(queryBoard(store.database, board, now), "total").value, null);
-    // The default covers recipe-2 (3 per million) and leaves recipe-1 on its own price, so r4 still has no cache-write price.
-    const withDefault = queryBoard(store.database, board, now, { ...prices, default: { uncached_input_tokens: 3, cache_read_tokens: 0, cache_write_tokens: 1, output_tokens: 0 } });
-    assert.equal(component(withDefault, "total").value, 10);
-    assert.match(component(withDefault, "total").note, /有 1 次运行缺少单价/);
-    const chart = (measures) => ({ ...board, components: [{ ...board.components[0], presentation: "bar", measures }, board.components[1]] });
+    const chart = (measures) => ({ ...board, components: [{ ...board.components[0], presentation: "bar", measures }] });
     assert.throws(() => validateBoard(chart(["output_tokens"])), BoardError);
     assert.throws(() => validateBoard(chart(["token_cost"])), BoardError);
   } finally {
@@ -1135,34 +1123,7 @@ test("rule execution is the third built-in board, including for boards saved bef
     for (const board of Object.values(builtinBoards())) {
       assert.deepEqual(validateBoard(board, store.database).components, board.components);
     }
-    assert.equal(queryBoard(store.database, rules, now).components.length, 8);
-  } finally {
-    rmSync(root, { recursive: true, force: true });
-  }
-});
-
-test("prices are checked, saved and read back", () => {
-  const root = mkdtempSync(join(tmpdir(), "insights-"));
-  try {
-    const path = join(root, "prices.json");
-    const prices = openPrices(path);
-    assert.deepEqual(prices.get(), { currency: "CNY", recipes: {} });
-    const full = { uncached_input_tokens: 2, cache_read_tokens: 0, output_tokens: 8 };
-    const saved = prices.save({ currency: "USD", recipes: { a: full, b: {} } });
-    assert.deepEqual(saved, { currency: "USD", recipes: { a: full } });
-    assert.deepEqual(openPrices(path).get(), saved);
-    for (const recipes of [{ a: { ...full, output_tokens: -1 } }, { a: { ...full, output_tokens: "8" } }, { a: { output_tokens: 8 } }]) {
-      assert.throws(() => prices.save({ currency: "USD", recipes }), BoardError);
-    }
-    assert.throws(() => prices.save({ currency: "EUR", recipes: {} }), BoardError);
-    assert.throws(() => prices.save({ currency: "USD", default: { output_tokens: 8 }, recipes: {} }), BoardError);
-    assert.throws(() => prices.save({ currency: "USD", default: [], recipes: {} }), BoardError);
-    assert.deepEqual(prices.save({ currency: "USD", default: full, recipes: { a: full } }), { currency: "USD", default: full, recipes: { a: full } });
-    assert.deepEqual(openPrices(path).get().default, full);
-    assert.deepEqual(prices.save({ currency: "USD", default: null, recipes: { a: full } }), saved);
-    assert.deepEqual(prices.get(), saved);
-    writeFileSync(path, "{broken");
-    assert.deepEqual(openPrices(path).get(), { currency: "CNY", recipes: {} });
+    assert.equal(queryBoard(store.database, rules, now).components.length, 7);
   } finally {
     rmSync(root, { recursive: true, force: true });
   }

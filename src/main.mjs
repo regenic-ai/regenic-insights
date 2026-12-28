@@ -4,8 +4,11 @@ import { join } from "node:path";
 import { catalog } from "./catalog.mjs";
 import { openBoards } from "./boards.mjs";
 import { attributeFields, attributeValues, BoardError, queryBoard, queryDetail, queryList, recipeOptions, recipeSummary } from "./query.mjs";
-import { openPrices } from "./prices.mjs";
+import { createEngine } from "./compute.mjs";
+import { hasCostField, priceTables, readPrices } from "./prices.mjs";
 import { openStore } from "./store.mjs";
+import { openTables } from "./tables.mjs";
+import { handleTables } from "./tables-api.mjs";
 import { pageHtml } from "./page.mjs";
 
 const origin = process.env.REGENIC_API_ORIGIN ?? "";
@@ -14,8 +17,8 @@ const pageSecret = process.env.REGENIC_EXTENSION_PAGE_SECRET ?? "";
 const dataDir = process.env.REGENIC_EXTENSION_DATA_DIR ?? ".";
 const port = Number(process.env.PORT ?? "0");
 const store = openStore(join(dataDir, "insights.sqlite"));
-const boards = openBoards(join(dataDir, "boards.json"), store.database, Boolean(store.meta("epoch")));
-const prices = openPrices(join(dataDir, "prices.json"));
+const tables = openTables(join(dataDir, "tables.json"), { initial: () => priceTables(readPrices(join(dataDir, "prices.json"))) });
+const boards = openBoards(join(dataDir, "boards.json"), store.database, Boolean(store.meta("epoch")), hasCostField(tables.data));
 const state = {
   rebuilding: !store.meta("epoch"),
   progress: "正在重建",
@@ -89,7 +92,7 @@ const server = createServer(async (request, response) => {
         send(response, 404, { error: "仪表盘不存在" });
         return;
       }
-      send(response, 200, cached("board", [board, prices.get()], () => queryBoard(store.database, board, new Date(), prices.get())));
+      send(response, 200, cached("board", [board, tables.revision], () => queryBoard(store.database, board, new Date(), tables.data, engineFor)));
       return;
     }
     if (request.method === "POST" && url.pathname === "/api/detail") {
@@ -103,7 +106,7 @@ const server = createServer(async (request, response) => {
         send(response, 404, { error: "仪表盘不存在" });
         return;
       }
-      send(response, 200, queryDetail(store.database, board, body, new Date(), prices.get()));
+      send(response, 200, queryDetail(store.database, board, body, new Date(), tables.data, engineFor));
       return;
     }
     if (request.method === "POST" && url.pathname === "/api/list") {
@@ -153,12 +156,17 @@ const server = createServer(async (request, response) => {
       send(response, 200, recipeOptions(store.database));
       return;
     }
-    if (url.pathname === "/api/prices" && request.method === "GET") {
-      send(response, 200, prices.get());
-      return;
-    }
-    if (url.pathname === "/api/prices" && request.method === "PUT") {
-      send(response, 200, prices.save(JSON.parse(await readBody(request))));
+    if (url.pathname === "/api/tables" || url.pathname.startsWith("/api/tables/")) {
+      if (state.rebuilding) {
+        send(response, 409, { error: "正在整理数据，完成后再打开数据表" });
+        return;
+      }
+      const body = request.method === "GET" ? {} : JSON.parse(await readBody(request));
+      const timezone = url.searchParams.get("timezone") || "UTC";
+      const engine = () => engineFor(store.database, tables.data, new Date(), timezone);
+      const answer = handleTables({ method: request.method, url, body, tables, engine, boards: boards.list() });
+      if (answer === undefined) response.writeHead(404).end();
+      else send(response, 200, answer);
       return;
     }
     if (request.method === "GET" && url.pathname === "/summary/recipe") {
@@ -283,6 +291,15 @@ function cached(kind, input, compute) {
   results.set(key, value);
   if (results.size > 64) results.delete(results.keys().next().value);
   return value;
+}
+
+let kept = { key: "", engine: null };
+
+/** Computed cells stay usable while the records, the definitions and the minute are the same. */
+function engineFor(database, definitions, now, timezone) {
+  const key = `${store.revision}\n${tables.revision}\n${Math.floor(now.getTime() / 60_000)}\n${timezone}`;
+  if (kept.key !== key) kept = { key, engine: createEngine(database, definitions, { now, timezone }) };
+  return kept.engine;
 }
 
 const names = { at: 0, sources: [] };
