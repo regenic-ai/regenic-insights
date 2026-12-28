@@ -1168,7 +1168,9 @@ function stacksTokens(buckets) {
 }
 
 function groupedBarsHtml(buckets, component) {
-  const stacked = component.stacked || stacksTokens(buckets);
+  // A stack shows parts of one total, so values below zero are drawn side by side instead.
+  const belowZero = buckets.some(function (bucket) { return (bucket.series || []).some(function (item) { return item.value < 0; }); });
+  const stacked = (component.stacked || stacksTokens(buckets)) && !belowZero;
   const totalMeasure = component.stacked ? component.id + ":g0" : "output_tokens";
   const totalOf = function (bucket) {
     let sum = null;
@@ -1179,10 +1181,10 @@ function groupedBarsHtml(buckets, component) {
   buckets.forEach(function (bucket) {
     if (stacked) {
       const total = totalOf(bucket);
-      if ((total || 0) > max) max = total;
+      if (Math.abs(total || 0) > max) max = Math.abs(total);
       return;
     }
-    (bucket.series || []).forEach(function (item) { if ((item.value || 0) > max) max = item.value; });
+    (bucket.series || []).forEach(function (item) { if (Math.abs(item.value || 0) > max) max = Math.abs(item.value); });
   });
   const empty = max === 0;
   const names = (buckets[0] && buckets[0].series) || [];
@@ -1206,11 +1208,11 @@ function groupedBarsHtml(buckets, component) {
         (height ? '<div class="stack" style="height:' + height + '%">' + parts + "</div>" : "") + "</div>";
     }
     const bars = (bucket.series || []).map(function (item, index) {
-      const height = empty || item.value == null ? 0 : Math.max(2, (item.value / max) * 86);
+      const height = empty || item.value == null ? 0 : Math.max(2, (Math.abs(item.value) / max) * 86);
       const value = fmt(item.key, item.value, item.style, item.unit);
       return '<button type="button" data-key="' + esc(bucket.key) + '" data-series="' + esc(item.key) + '" title="' + esc(labelOf(item.key) + " · " + bucket.label + "：" + value) + '">' +
         (showValues ? '<span class="v">' + esc(value) + "</span>" : "") +
-        (height ? '<i style="height:' + height + '%;background:' + COLORS[index % COLORS.length] + '"></i>' : "") + "</button>";
+        (height ? '<i style="height:' + height + '%;background:' + (item.value < 0 ? "var(--bad)" : COLORS[index % COLORS.length]) + '"></i>' : "") + "</button>";
     }).join("");
     return '<div class="col"><div class="bars">' + bars + "</div></div>";
   }).join("");

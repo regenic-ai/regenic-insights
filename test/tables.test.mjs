@@ -71,6 +71,27 @@ test("dates count calendar days in the board time zone", () => {
   // The time of day stays, also for a moment on the 25-hour day.
   const evening = { a: new Date("2026-11-02T01:30:00.000Z") };
   assert.deepEqual(["DAY([a]+1)", "HOUR([a]+1)", "DAY([a]-1)", "HOUR([a]-1)"].map((source) => evaluate(source, evening, "America/New_York")), [2, 20, 31, 20]);
+  // A clock time the clocks skip over moves forward by the jump, even when the jump is at midnight.
+  const clock = (iso, source, timezone) => {
+    const parts = Object.fromEntries(new Intl.DateTimeFormat("en-US", { timeZone: timezone, hourCycle: "h23", year: "numeric", month: "2-digit", day: "2-digit", hour: "2-digit", minute: "2-digit" })
+      .formatToParts(evaluate(source, { a: new Date(iso) }, timezone)).map((part) => [part.type, part.value]));
+    return `${parts.month}-${parts.day} ${parts.hour}:${parts.minute}`;
+  };
+  assert.equal(clock("2026-03-07T07:30:00Z", "[a]+1", "America/New_York"), "03-08 03:30");
+  assert.equal(clock("2026-03-09T06:30:00Z", "[a]-1", "America/New_York"), "03-08 03:30");
+  assert.equal(clock("2026-09-05T04:30:00Z", "[a]+1", "America/Santiago"), "09-06 01:30");
+  assert.equal(clock("2026-09-07T03:30:00Z", "[a]-1", "America/Santiago"), "09-06 01:30");
+  assert.equal(clock("2026-03-07T07:30:00Z", "[a]+1", "Asia/Shanghai"), "03-08 15:30");
+  // Every day of 2026 moves forward by exactly one calendar day, in zones that change their clocks.
+  for (const timezone of ["America/New_York", "America/Santiago", "Australia/Lord_Howe"]) {
+    for (let at = Date.UTC(2026, 0, 1, 3, 30); at < Date.UTC(2027, 0, 1); at += 6 * 3600_000) {
+      const moved = evaluate("[a]+1", { a: new Date(at) }, timezone);
+      assert.equal(evaluate("DAYS([b], [a])", { a: new Date(at), b: moved }, timezone), 1, `${timezone} ${new Date(at).toISOString()}`);
+    }
+  }
+  // Bars below zero are drawn by their size; a stacked chart draws them side by side.
+  assert.match(pageHtml(), /Math\.abs\(item\.value \|\| 0\) > max/);
+  assert.match(pageHtml(), /const stacked = \(component\.stacked \|\| stacksTokens\(buckets\)\) && !belowZero;/);
 });
 
 test("mistakes are explained, and cross-table syntax points to lookups", () => {

@@ -511,23 +511,35 @@ function arithmetic(op, left, right, timezone) {
   return op === "/" ? a / b : a % b;
 }
 
+/** How far the clocks of the time zone are ahead of UTC at this instant. */
+function offsetAt(utc, timezone) {
+  const parts = zonedParts(new Date(utc), timezone);
+  return Date.UTC(Number(parts.year), Number(parts.month) - 1, Number(parts.day), Number(parts.hour), Number(parts.minute), Number(parts.second)) - utc;
+}
+
+/**
+ * The instant a clock in the time zone shows this wall time, given as if it were UTC. A wall time the clocks show twice is
+ * the first of the two; one they skip over moves forward by the jump.
+ */
+function instantOf(wall, timezone) {
+  const first = wall - offsetAt(wall, timezone);
+  if (offsetAt(first, timezone) === offsetAt(wall, timezone)) return first;
+  const second = wall - offsetAt(first, timezone);
+  if (offsetAt(second, timezone) === offsetAt(first, timezone)) return second;
+  return Math.max(first, second);
+}
+
 /**
  * Moves a date by calendar days in the time zone, keeping its time of day, so a day with 23 or 25 hours still counts as one.
- * A fraction of a day moves by that many hours; a time the clocks skip over moves forward by the jump.
+ * A fraction of a day moves by that many hours.
  */
 function shiftDays(date, days, timezone) {
   const whole = Math.trunc(days);
   const parts = zonedParts(date, timezone);
   const target = addDays(Number(parts.year), Number(parts.month), Number(parts.day), whole);
-  const wanted = Date.UTC(target.year, target.month - 1, target.day, Number(parts.hour), Number(parts.minute), Number(parts.second), date.getUTCMilliseconds());
-  let utc = wanted;
-  for (let attempt = 0; attempt < 4; attempt += 1) {
-    const at = zonedParts(new Date(utc), timezone);
-    const wall = Date.UTC(Number(at.year), Number(at.month) - 1, Number(at.day), Number(at.hour), Number(at.minute), Number(at.second), new Date(utc).getUTCMilliseconds());
-    if (wall === wanted) break;
-    utc += wanted - wall;
-  }
-  return new Date(utc + (days - whole) * DAY);
+  const millis = date.getUTCMilliseconds();
+  const wall = Date.UTC(target.year, target.month - 1, target.day, Number(parts.hour), Number(parts.minute), Number(parts.second));
+  return new Date(instantOf(wall, timezone) + millis + (days - whole) * DAY);
 }
 
 export function runFormula(tree, context) {
