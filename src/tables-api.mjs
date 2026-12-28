@@ -6,8 +6,8 @@ import { checkCycle, cleanField, dependents } from "./tables.mjs";
 
 const PAGE_LIMIT = 100;
 
-/** Answers `/api/tables…`. Returns undefined when no route matches. */
-export function handleTables({ method, url, body, tables, engine, boards }) {
+/** Answers `/api/tables…`. Returns undefined when no route matches. `renameOptions` passes renamed options on to the saved boards. */
+export function handleTables({ method, url, body, tables, engine, boards, renameOptions = () => {} }) {
   const [tableId, kind, itemId] = url.pathname.slice("/api/tables".length).split("/").filter(Boolean).map(decodeURIComponent);
   if (!tableId) {
     if (method === "GET") return { tables: [...engine().schema.values()].map((table) => describe(engine(), table, tables.data.removed)), functions: functionList(), removed: tables.data.removed ?? {} };
@@ -15,8 +15,9 @@ export function handleTables({ method, url, body, tables, engine, boards }) {
     return undefined;
   }
   if (method === "POST" && kind === undefined && tableId === "undo") {
-    tables.undo(body.token);
-    return {};
+    const renamed = tables.undo(body.token);
+    if (renamed) renameOptions(renamed);
+    return renamed ? { renamed } : {};
   }
   if (kind === "usage" && method === "GET") return usage(tables.data, boards, tableId, itemId);
   if (!kind) {
@@ -31,8 +32,9 @@ export function handleTables({ method, url, body, tables, engine, boards }) {
     const { schema } = engine();
     if (method === "POST" && !itemId) return { id: tables.saveField(tableId, { ...body, id: undefined }, schema).id };
     if (method === "PUT" && itemId) {
-      const { id, undo, lost } = tables.saveField(tableId, { ...body, id: itemId }, schema, engine());
-      return { id, ...(undo ? { undo, lost } : {}) };
+      const { id, undo, lost, renamed, check } = tables.saveField(tableId, { ...body, id: itemId }, schema, engine());
+      if (renamed) renameOptions(renamed);
+      return { id, ...(undo ? { undo, lost } : {}), ...(renamed ? { renamed } : {}), ...(check ? { check } : {}) };
     }
     if (method === "DELETE" && itemId) return { undo: tables.removeField(tableId, itemId, schema) };
     return undefined;

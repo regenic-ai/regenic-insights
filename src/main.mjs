@@ -164,7 +164,7 @@ const server = createServer(async (request, response) => {
       const body = request.method === "GET" ? {} : JSON.parse(await readBody(request));
       const timezone = url.searchParams.get("timezone") || "UTC";
       const engine = () => engineFor(store.database, tables.data, new Date(), timezone);
-      const answer = handleTables({ method: request.method, url, body, tables, engine, boards: boards.list() });
+      const answer = handleTables({ method: request.method, url, body, tables, engine, boards: boards.list(), renameOptions: boards.renameOptions });
       if (answer === undefined) response.writeHead(404).end();
       else send(response, 200, answer);
       return;

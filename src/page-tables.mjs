@@ -228,11 +228,23 @@ async function confirmRemove(name, path, act, change) {
   box.querySelector("[data-yes]").onclick = function () { close(); act(); };
   box.querySelector("[data-no]").focus();
 }
+/** Boards already open here hold their own copy of the filters. Without this, their next save would bring the old option name back. */
+function renameOptions(renamed) {
+  if (!renamed) return;
+  boards.concat(current || [], draftComponent ? { components: [draftComponent] } : []).forEach(function (board) {
+    (board.components || []).forEach(function (component) {
+      ((component.filter || {}).conditions || []).forEach(function (condition) {
+        if (renamed.fields.indexOf(component.table + "/" + condition.field_id) >= 0 && Object.hasOwn(renamed.names, condition.value)) condition.value = renamed.names[condition.value];
+      });
+    });
+  });
+}
 /** Tells what was done and offers to take it back. */
 function toastUndo(text, token) {
   toast(text, "撤销", async function () {
     const undone = await api("/api/tables/undo", "POST", { token: token });
     if (undone.error) return toast(undone.error);
+    renameOptions(undone.renamed);
     fieldDraft = null;
     $("#t-field").hidden = true;
     refreshTables();
@@ -638,12 +650,15 @@ function bindField(table, draft) {
   const save = async function () {
     const saved = await api(zoned("/api/tables/" + table.id + "/fields" + (draft.id ? "/" + encodeURIComponent(draft.id) : "")), draft.id ? "PUT" : "POST", draft);
     if (saved.error) { $("#tf-error").textContent = saved.error; return; }
+    renameOptions(saved.renamed);
     fieldDraft = null;
     $("#t-field").hidden = true;
     await refreshTables();
     const head = $("#t-grid").querySelector('[data-field="' + saved.id + '"]');
     if (head) head.scrollIntoView({ block: "nearest", inline: "nearest" });
-    if (saved.undo) toastUndo(saved.lost ? "已修改，" + saved.lost + " 格内容对不上，已清空" : "已修改「" + draft.name.trim() + "」", saved.undo);
+    const check = saved.check ? "。" + saved.check.join("、") + "的公式里还写着旧选项名，请手动修改" : "";
+    if (saved.undo) toastUndo((saved.lost ? "已修改，" + saved.lost + " 格内容对不上，已清空" : "已修改「" + draft.name.trim() + "」") + check, saved.undo);
+    else if (check) toast("已修改「" + draft.name.trim() + "」" + check);
   };
   $("#tf-save").onclick = function () {
     const before = draft.id && fieldOf(table.id, draft.id);

@@ -2,7 +2,7 @@ import { randomBytes } from "node:crypto";
 import { existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
 import { dirname } from "node:path";
 import { AGGREGATES, dependencies, LOOKUP_OPERATORS, namesToIds, SYSTEM_IDS, SYSTEM_NAMES } from "./compute.mjs";
-import { CellError, LinkValue, parseFormula } from "./formula.mjs";
+import { CellError, LinkValue, mentionsText, parseFormula } from "./formula.mjs";
 import { markPriceHelpers } from "./prices.mjs";
 import { addRunFields } from "./run-fields.mjs";
 import { BoardError } from "./shared.mjs";
@@ -135,6 +135,34 @@ export function dependents(data, tableId, fieldId) {
   return found;
 }
 
+/** A renamed option: the field it belongs to, plus every lookup that hands its text on unchanged, as `table/field`. */
+function renamedOptions(data, tableId, fieldId, names) {
+  const fields = new Set([`${tableId}/${fieldId}`]);
+  const lookups = computedFields(data).filter(({ field }) => field.type === "lookup" && ["raw_value", "unique"].includes(field.aggregate));
+  for (let size = 0; size !== fields.size;) {
+    size = fields.size;
+    for (const { tableId: at, field } of lookups) if (fields.has(`${field.from}/${field.select}`)) fields.add(`${at}/${field.id}`);
+  }
+  return { fields: [...fields], names };
+}
+
+/** Conditions store an option by its text, so they follow when it is renamed. */
+function renameInLookups(data, { fields, names }) {
+  for (const { field } of computedFields(data)) {
+    for (const condition of field.where ?? []) {
+      const { value } = condition;
+      if (value?.type === "constant" && fields.includes(`${field.from}/${condition.field_id}`) && Object.hasOwn(names, value.value)) value.value = names[value.value];
+    }
+  }
+}
+
+/** Formulas that still spell out an old name. The text may mean something else there, so they are pointed out instead of changed. */
+function formulasNaming(data, { fields, names }) {
+  return computedFields(data)
+    .filter(({ tableId, field }) => field.type === "formula" && dependencies(tableId, field).some((used) => fields.includes(used)) && mentionsText(field.expression, Object.keys(names)))
+    .map((item) => placeOf(data, item));
+}
+
 /** Refuses a field that would end up depending on itself, in the same table or through others. */
 export function checkCycle(data, tableId, field) {
   const uses = new Map(computedFields(data).map((item) => [`${item.tableId}/${item.field.id}`, dependencies(item.tableId, item.field)]));
@@ -215,10 +243,10 @@ export function openTables(path, { initial = () => null } = {}) {
     return result;
   };
   /** Same as commit, and hands back a token that takes the change back while nothing else has changed. */
-  const commitUndoable = (change) => {
+  const commitUndoable = (change, renamed) => {
     const before = data;
     commit(change);
-    undoable = { token: newId("u"), revision, before };
+    undoable = { token: newId("u"), revision, before, renamed };
     return undoable.token;
   };
   if (!data) {
@@ -270,18 +298,21 @@ export function openTables(path, { initial = () => null } = {}) {
         next.removed = { ...next.removed, [tableId]: table.name, ...Object.fromEntries(table.fields.map((field) => [`${tableId}/${field.id}`, field.name])) };
       });
     },
+    /** Returns the option names that went back, when the change had renamed any. */
     undo(token) {
       if (!undoable || undoable.token !== token || undoable.revision !== revision) throw new BoardError("后面又有新的修改，不能撤销了");
-      const { before } = undoable;
+      const { before, renamed } = undoable;
       undoable = null;
       commit((next) => {
         for (const key of Object.keys(next)) delete next[key];
         Object.assign(next, structuredClone(before));
       });
+      return renamed && { fields: renamed.fields, names: Object.fromEntries(Object.entries(renamed.names).map(([from, to]) => [to, from])) };
     },
     /**
      * Adds or changes a field. When the type or the linked table changes, `engine` reads the old cells so they can be converted;
      * the answer then says how many could not be, and carries a token to take the change back.
+     * `renamed` lists renamed options for the caller to pass on to the boards, `check` the formulas that still use an old name.
      */
     saveField(tableId, input, schema, engine) {
       const table = schema.get(tableId);
@@ -323,6 +354,8 @@ export function openTables(path, { initial = () => null } = {}) {
         return [option, renamed ? field.options[at] : null];
       })) : null;
       const lost = choices ? own(tableId).rows.filter((row) => row.cells[field.id] != null && choices.get(row.cells[field.id]) == null).length : 0;
+      const names = Object.fromEntries([...(choices ?? [])].filter(([from, to]) => to != null && to !== from));
+      const renamed = Object.keys(names).length ? renamedOptions(data, tableId, field.id, names) : null;
       const change = (next) => {
         const target = table.system ? (next.system[tableId] ??= []) : tableIn(next, tableId).fields;
         const at = target.findIndex((item) => item.id === field.id);
@@ -333,9 +366,11 @@ export function openTables(path, { initial = () => null } = {}) {
           if (option == null) delete row.cells[field.id];
           else row.cells[field.id] = option;
         }
-        return field;
+        if (renamed) renameInLookups(next, renamed);
       };
-      return lost ? { id: field.id, undo: commitUndoable(change), lost } : commit(change);
+      const undo = lost ? commitUndoable(change, renamed) : void commit(change);
+      const check = renamed ? formulasNaming(data, renamed) : [];
+      return { id: field.id, ...(undo ? { undo, lost } : {}), ...(renamed ? { renamed } : {}), ...(check.length ? { check } : {}) };
     },
     removeField(tableId, fieldId, schema) {
       const table = schema.get(tableId);

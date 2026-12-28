@@ -176,6 +176,11 @@ export function rewriteRefs(source, rename) {
   return result + source.slice(last);
 }
 
+/** Whether a formula spells out this exact text, as in [状态] = "进行中". */
+export function mentionsText(source, texts) {
+  return tokenize(source).some((token) => token.type === "text" && texts.includes(token.value));
+}
+
 export function formulaRefs(tree, found = new Set()) {
   if (tree.type === "ref") found.add(tree.name);
   if (tree.type === "binary") {

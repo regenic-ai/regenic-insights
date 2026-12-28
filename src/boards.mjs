@@ -122,6 +122,20 @@ export function openBoards(path, database, ready = true, costKept = false) {
       persist(path, boards);
       return structuredClone(board);
     },
+    /** Component filters store an option by its text, so they follow when it is renamed in its table. */
+    renameOptions({ fields, names }) {
+      let changed = false;
+      for (const board of Object.values(boards)) {
+        for (const component of board.components ?? []) {
+          for (const condition of component.filter?.conditions ?? []) {
+            if (!fields.includes(`${component.table}/${condition.field_id}`) || !Object.hasOwn(names, condition.value)) continue;
+            condition.value = names[condition.value];
+            changed = true;
+          }
+        }
+      }
+      if (changed) persist(path, boards);
+    },
     copy(id) {
       const source = boards[id];
       if (!source) throw new BoardError("仪表盘不存在", 404);

@@ -311,6 +311,83 @@ test("renaming an option keeps its cells, and removing one can be undone", () =>
   });
 });
 
+test("renaming an option carries over to conditions, filters and undo", () => {
+  withTables(({ tables, engine }) => {
+    const root = mkdtempSync(join(tmpdir(), "insights-rename-"));
+    try {
+      const boards = openBoards(join(root, "boards.json"), null, false);
+      const call = (method, path, body) => handleTables({ method, url: new URL(`http://x${path}`), body, tables, engine, boards: boards.list(), renameOptions: boards.renameOptions });
+      const { id, fields: [name] } = tables.createTable("任务");
+      const other = tables.createTable("汇总");
+      const field = { name: "状态", type: "select", options: ["进行中", "完成", "取消"] };
+      const status = call("POST", `/api/tables/${id}/fields`, field).id;
+      const twin = call("POST", `/api/tables/${id}/fields`, { ...field, name: "另一个状态" }).id;
+      for (const option of ["进行中", "进行中", "完成"]) tables.addRow(id, { [name.id]: option === "完成" ? "乙" : "甲", [status]: option });
+      tables.addRow(other.id, { [other.fields[0].id]: "甲" });
+      const count = (from, fieldId, value) => ({ name: `数${from}${fieldId}`.slice(0, 40), type: "lookup", from, select: fieldId, where: [{ field_id: fieldId, operator: "==", value: { type: "constant", value } }], aggregate: "counta" });
+      const running = add(tables, engine, other.id, count(id, status, "进行中"));
+      const untouched = add(tables, engine, other.id, count(id, twin, "进行中"));
+      // The same text handed on by a lookup, and a condition on that.
+      const shown = add(tables, engine, other.id, { name: "状态们", type: "lookup", from: id, select: status, where: [{ field_id: name.id, operator: "==", value: { type: "field_ref", field_id: other.fields[0].id } }], aggregate: "unique" });
+      const through = add(tables, engine, id, count(other.id, shown, "进行中"));
+      add(tables, engine, id, { name: "是否进行", type: "formula", expression: '[状态] = "进行中"' });
+      add(tables, engine, id, { name: "别的公式", type: "formula", expression: '[名称] = "进行中"' });
+      const filter = (fieldId) => ({ conjunction: "and", conditions: [{ field_id: fieldId, operator: "is", value: "进行中" }] });
+      boards.save({
+        id: "b", title: "板", builtin: false, filter: { range: { kind: "relative", preset: "last_7_days" }, timezone: "UTC" },
+        components: [[id, status], [id, twin], [other.id, shown]].map(([table, fieldId], at) => ({ id: `c${at}`, title: "数", table, presentation: "number", count_all: true, filter: filter(fieldId) })),
+        layout: [0, 1, 2].map((at) => ({ component_id: `c${at}`, x: at * 4, y: 0, w: 4, h: 2 })),
+      });
+      const values = () => {
+        const saved = JSON.parse(readFileSync(join(root, "boards.json"), "utf8")).boards.b;
+        assert.deepEqual(saved, boards.get("b"));
+        return saved.components.map((component) => component.filter.conditions[0].value);
+      };
+      const read = (table, fieldId) => { const now_ = engine(); return now_.value(table, now_.rows(table)[0], fieldId); };
+      const save = (options) => call("PUT", `/api/tables/${id}/fields/${status}`, { ...field, options });
+      const constant = (fieldId) => tables.data.tables.flatMap((table) => table.fields).find((item) => item.id === fieldId).where[0].value.value;
+
+      const renamed = save(["处理中", "完成", "取消"]);
+      assert.deepEqual([renamed.undo, renamed.check], [undefined, ["「任务」表的「是否进行」"]]);
+      assert.deepEqual(values(), ["处理中", "进行中", "处理中"]);
+      assert.deepEqual([read(other.id, running), constant(untouched), constant(through), read(id, through)], [2, "进行中", "处理中", 1]);
+
+      // One option renamed and another removed at once: taking it back restores the filters as well.
+      const both = save(["在办", "取消", "新的"]);
+      assert.deepEqual([both.lost, values(), constant(running)], [1, ["在办", "进行中", "在办"], "在办"]);
+      call("POST", "/api/tables/undo", { token: both.undo });
+      assert.deepEqual([values(), constant(running), read(other.id, running)], [["处理中", "进行中", "处理中"], "处理中", 2]);
+      assert.equal(save(["处理中", "完成", "取消", "再加"]).renamed, undefined);
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
+  });
+});
+
+test("a day written as text matches like a date field, with or without the index", () => {
+  withTables(({ store, tables }) => {
+    seed(store);
+    const engine = () => createEngine(store.database, tables.data, { now, timezone: "Asia/Shanghai" });
+    const at = "2026-12-02T23:00:00.000Z";
+    store.apply({ seq: "99", kind: "work_run", op: "upsert", record_id: "late", at, record: { recipe_id: "recipe-1", status: "completed", created_at: at, updated_at: at } });
+    const { id, fields: [text] } = tables.createTable("每日");
+    const day = add(tables, engine, id, { name: "日期", type: "date" });
+    for (const value of ["2026-12-01", "2026-12-02", "2026-12-03", "随便写的", at]) tables.addRow(id, { [text.id]: value, ...(value.length === 10 ? { [day]: value } : {}) });
+    const count = (tableId, name, from, fieldId, mine, conjunction) => add(tables, engine, tableId, { name, type: "lookup", from, select: from === "work_runs" ? "id" : fieldId, conjunction, where: [{ field_id: fieldId, operator: "==", value: { type: "field_ref", field_id: mine } }], aggregate: "counta" });
+    const column = (tableId, fieldId) => { const read = engine(); return read.rows(tableId).map((row) => read.value(tableId, row, fieldId)); };
+    const byDate = column(id, count(id, "按日期", "work_runs", "created_at", day, "and"));
+    const byText = column(id, count(id, "按文本", "work_runs", "created_at", text.id, "and"));
+    assert.ok(byDate[2] >= 1);
+    assert.deepEqual(byText.slice(0, 3), byDate.slice(0, 3));
+    assert.deepEqual(byText.slice(3), [0, 1]);
+    assert.deepEqual(column(id, count(id, "按文本或", "work_runs", "created_at", text.id, "or")), byText);
+    // The other way round: each run finds the rows for its day. The moment itself is written once as text.
+    const back = column("work_runs", count("work_runs", "当天的行", id, text.id, "created_at", "and"));
+    assert.deepEqual(column("work_runs", count("work_runs", "当天的行或", id, text.id, "created_at", "or")), back);
+    assert.equal(back[engine().rows("work_runs").findIndex((row) => row.id === "late")], 2);
+  });
+});
+
 test("a date matches every moment of that day, from either side of a lookup", () => {
   withTables(({ store, tables }) => {
     seed(store);

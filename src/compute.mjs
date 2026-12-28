@@ -1,4 +1,4 @@
-import { CellError, dateText, equals, formulaRefs, formulaType, isBlank, LinkValue, matchKeys, midnight, order, parseFormula, rewriteRefs, runFormula, scalar, toDate, toText } from "./formula.mjs";
+import { CellError, equals, formulaRefs, formulaType, isBlank, LinkValue, matchKeys, midnight, order, parseFormula, rewriteRefs, runFormula, scalar, toDate, toText } from "./formula.mjs";
 import { BoardError } from "./shared.mjs";
 
 export const RUN_STATUS = { running: "运行中", waiting_human: "等人工", completed: "成功", failed: "失败", cancelled: "已取消" };
@@ -486,15 +486,8 @@ export function createEngine(database, data, { now = new Date(), timezone = "UTC
   function answer(plan, field, wanted) {
     let candidates = sourceRows(field);
     if (plan.indexed >= 0) {
-      const against = wanted[plan.indexed];
-      if (isBlank(against)) return aggregate(field, []);
-      // A link is matched by id against links to the same table and by its text against everything else.
-      const kind = against instanceof LinkValue ? `link:${against.table}` : against instanceof Date ? "date" : "text";
-      plan.index ??= new Map();
-      if (!plan.index.has(kind)) plan.index.set(kind, buildIndex(field, field.where[plan.indexed].field_id, kind, plan.days[plan.indexed]));
-      const index = plan.index.get(kind);
-      candidates = index.get(indexKey(kind, against)) ?? [];
-      if (against instanceof LinkValue) candidates = candidates.concat(index.get(indexKey("text", against)) ?? []);
+      if (isBlank(wanted[plan.indexed])) return aggregate(field, []);
+      candidates = narrow(plan, field, wanted[plan.indexed]);
     }
     plan.scanned += candidates.length;
     if (plan.scanned > SCAN_LIMIT) throw new BoardError(`查找引用「${field.name}」要比对的数据太多，请用「所有条件都满足」，并至少有一个「等于」条件`);
@@ -506,11 +499,37 @@ export function createEngine(database, data, { now = new Date(), timezone = "UTC
     return aggregate(field, matched);
   }
 
+  /** Every row the "equals" condition could accept. It may return more, never less: `matches` has the last word. */
+  function narrow(plan, field, wanted) {
+    // Several values are equal only when each of them is found, so looking up one is enough.
+    const against = Array.isArray(wanted) ? wanted.find((item) => !isBlank(item)) : wanted;
+    const found = new Set();
+    const add = (kind, value, as = kind) => {
+      plan.index ??= new Map();
+      if (!plan.index.has(kind)) plan.index.set(kind, buildIndex(field, field.where[plan.indexed].field_id, kind, plan.days[plan.indexed]));
+      for (const row of plan.index.get(kind).get(indexKey(as, value)) ?? []) found.add(row);
+    };
+    if (against instanceof Date) {
+      add("date", against);
+      // A cell holding a day as text stands for that whole day.
+      add("date", dayOf(against, true));
+      return [...found];
+    }
+    // A link is matched by id against links to the same table and by its text against everything else.
+    const kind = against instanceof LinkValue ? `link:${against.table}` : "text";
+    add(kind, against);
+    if (kind !== "text") add(kind, against, "text");
+    const text = toText(against, timezone);
+    if (isDayText(text)) add("day", text);
+    else if (/^\d{4}-\d{2}-\d{2}T/.test(text)) add("date", text);
+    return [...found];
+  }
+
   function indexKey(kind, value) {
     if (value instanceof LinkValue && kind === `link:${value.table}`) return `id\n${value.id}`;
-    if (kind === "date") {
+    if (kind === "date" || kind === "day") {
       try {
-        return `at\n${toDate(value, timezone).getTime()}`;
+        return `at\n${toDate(kind === "day" ? dayOf(value, true) : value, timezone).getTime()}`;
       } catch {
         return "";
       }
@@ -565,11 +584,20 @@ function single(values) {
   return values.length === 1 ? values[0] : values;
 }
 
+const isDayText = (value) => typeof value === "string" && /^\d{4}-\d{2}-\d{2}$/.test(value);
+
+/** Someone who writes a day means the whole day, not its first moment. */
+function byDay(value, other, timezone) {
+  if (!isDayText(other)) return value;
+  if (Array.isArray(value)) return value.map((item) => byDay(item, other, timezone));
+  return value instanceof Date ? midnight(value, timezone) : value;
+}
+
 /** One condition on one cell. Lookups and component filters share it, so the same words always mean the same thing. */
-export function matches(raw, operator, wanted, timezone) {
+export function matches(raw, operator, compared, timezone) {
   if (raw instanceof CellError) return false;
-  // Someone who picks a day means the whole day, not its first moment.
-  const value = raw instanceof Date && typeof wanted === "string" && /^\d{4}-\d{2}-\d{2}$/.test(wanted) ? toDate(dateText(raw, timezone).slice(0, 10), timezone) : raw;
+  const value = byDay(raw, compared, timezone);
+  const wanted = byDay(compared, raw, timezone);
   if (operator === "empty") return isBlank(value);
   if (operator === "non_empty") return !isBlank(value);
   const cells = Array.isArray(value) ? value : [value];
