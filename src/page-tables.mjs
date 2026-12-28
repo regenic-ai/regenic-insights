@@ -700,12 +700,14 @@ function autoTitle(component) {
   const groups = (component.group_by || []).map(function (group) { return (fieldOf(component.table, group.field_id) || { name: "字段" }).name; });
   return (groups.length ? "按" + groups.join("、") + " · " : "") + names.join(" · ");
 }
-/** Gives a table component the shape the chart functions draw, and remembers how its columns are named and formatted. */
-function chartView(component, data) {
+/** Gives a table component the shape the chart functions draw. A card on the board also remembers how its columns and groups are named, for its details; the preview in the drawer draws another page and must not. */
+function chartView(component, data, remember) {
   if (!component.table) return component;
   (data.columns || []).forEach(function (column) { COLUMNS[column.key] = column; });
-  const names = (GROUPS[component.id] = {});
-  (data.buckets || data.rows || ((data.series || [])[0] || {}).points || []).forEach(function (group) { names[group.key] = group.label; });
+  if (remember) {
+    const names = (GROUPS[component.id] = {});
+    (data.buckets || data.rows || ((data.series || [])[0] || {}).points || []).forEach(function (group) { names[group.key] = group.label; });
+  }
   const keys = (data.columns || []).map(function (column) { return column.key; });
   return Object.assign({}, component, { measure: component.id + ":0", measures: component.presentation === "table" ? keys.slice(1) : [], group_label: data.group_label, stacked: data.stacked === true });
 }

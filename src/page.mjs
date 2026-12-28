@@ -1107,7 +1107,7 @@ function cardHtml(component, data, withTools) {
   const compact = component.presentation === "number";
   const tip = compact && data.note ? '<span class="tip" tabindex="0" role="img" aria-label="' + esc(data.note) + '">' + ICON.info + "</span>" : "";
   return '<header class="head"><h3>' + esc(heading) + "</h3>" + tip + list + tools + "</header>" + filterRow +
-    '<div class="body">' + chartHtml(chartView(component, data), namedSplit(component, data)) + "</div>" +
+    '<div class="body">' + chartHtml(chartView(component, data, withTools), namedSplit(component, data)) + "</div>" +
     (data.note && !compact ? '<p class="note">' + ICON.info + "<span>" + esc(data.note) + "</span></p>" : "") +
     (withTools ? '<span class="resize" title="拖动调整大小"></span>' : "");
 }
@@ -2029,7 +2029,7 @@ async function loadPage(card, component, offset, waiting) {
     return;
   }
   listOffsets[key] = result.offset || 0;
-  card.querySelector(".body").innerHTML = chartHtml(chartView(component, result), result);
+  card.querySelector(".body").innerHTML = chartHtml(chartView(component, result, true), result);
   bindChart(card, component);
   bindPager(card, component);
 }

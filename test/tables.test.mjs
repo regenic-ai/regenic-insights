@@ -156,7 +156,7 @@ test("old prices become an ordinary table once", () => {
     const [table] = first.data.tables;
     assert.equal(table.name, "链路单价");
     assert.deepEqual(table.rows.map((row) => row.cells.price_output_tokens), [1, 8]);
-    assert.equal(first.data.system.work_runs.at(-1).format.formatter, "dollar_rounded");
+    assert.equal(first.data.system.work_runs.find((field) => field.id === "token_cost").format.formatter, "dollar_rounded");
     first.saveRow(table.id, "default", { price_output_tokens: 5 });
     const again = openTables(path, { initial: () => assert.fail("the old file is only read once") });
     assert.equal(again.data.tables[0].rows[0].cells.price_output_tokens, 5);
@@ -263,6 +263,9 @@ test("tables show every group, a page at a time, newest day first", () => {
     assert.equal(queryDetail(store.database, board([{ field_id: "result_summary" }]), { component_id: "c", key: single.rows.at(-1).key }, later, tables.data).total, 1);
     // The page notes where every paged card stood before asking, or a refresh would take an earlier page turn for a new one.
     assert.match(pageHtml(), /if \(isPaged\(component\)\) tickets\[component\.id\] = listTickets/);
+    // The preview in the drawer draws its own first page and leaves the names of the card's groups alone.
+    assert.match(pageHtml(), /chartView\(component, data, withTools\)/);
+    assert.match(pageHtml(), /if \(remember\) \{\s*const names = \(GROUPS\[component\.id\] = \{\}\);/);
     const views = { ...board([day, recipe]), list_views: { c: { offset: 50 } } };
     assert.equal(queryBoard(store.database, views, later, tables.data).components[0].result.offset, 50);
   });
@@ -310,6 +313,30 @@ test("renaming an option keeps its cells, and removing one can be undone", () =>
     assert.deepEqual([removed.lost, cells()], [1, [undefined, "完成", undefined]]);
     call("POST", "/api/tables/undo", { token: removed.undo });
     assert.deepEqual(cells(), ["处理中", "完成", undefined]);
+  });
+});
+
+test("a table grouped by dates lists only the days that have rows", () => {
+  withTables(({ store, tables, engine }) => {
+    seed(store);
+    const ask = (component, definitions = tables.data) => {
+      const board = { id: "b", title: "表", builtin: false, filter: { range: { kind: "relative", preset: "last_30_days" }, timezone: "UTC" }, components: [{ id: "c", title: "组件", table: "work_runs", count_all: true, ...component }], layout: [{ component_id: "c", x: 0, y: 0, w: 6, h: 4 }] };
+      return queryBoard(store.database, board, new Date("2026-12-28T12:00:00.000Z"), definitions).components[0].result;
+    };
+    const day = { field_id: "created_at", grain: "day" };
+    const recipe = { field_id: "recipe_id" };
+    // Runs on 12-01 and 12-02 only: one row per day and recipe, whichever comes first.
+    assert.equal(ask({ presentation: "table", group_by: [recipe, day] }).total, 2);
+    assert.equal(ask({ presentation: "table", group_by: [day, recipe] }).total, 2);
+    assert.equal(ask({ presentation: "table", group_by: [day] }).total, 2);
+    // A chart keeps its axis continuous.
+    assert.equal(ask({ presentation: "bar", group_by: [day] }).buckets.length, 30);
+    // A table of a custom table is not held to the 400 groups that keep a chart readable.
+    const { id } = tables.createTable("远期");
+    const date = add(tables, engine, id, { name: "日期", type: "date" });
+    for (const value of ["2024-01-01", "2026-12-01"]) tables.addRow(id, { [date]: value });
+    assert.equal(ask({ table: id, presentation: "table", time_field: "", group_by: [{ field_id: date, grain: "day" }] }).total, 2);
+    assert.match(ask({ table: id, presentation: "line", time_field: "", group_by: [{ field_id: date, grain: "day" }] }).error, /超过 400 个分组/);
   });
 });
 
@@ -467,6 +494,21 @@ test("boards that showed the old cost measure keep the amount as a field", () =>
     assert.deepEqual(drawn.daily.buckets.map((bucket) => bucket.value).filter(Boolean), [30, 30]);
     assert.equal(drawn.lines.series[0].points.length, 7);
     assert.deepEqual(openBoards(path, store.database, true, true).get("rules"), kept);
+    // With no room for another component, the table keeps every column, the amount among them.
+    const full = JSON.parse(saved);
+    for (let n = full.boards.rules.components.length; n < 12; n += 1) {
+      full.boards.rules.components.push(work(`more${n}`, "run_count", "number"));
+      full.boards.rules.layout.push({ component_id: `more${n}`, x: 0, y: 20 + 2 * n, w: 3, h: 2 });
+    }
+    full.boards.rules.components[0].measures.push("failure_rate");
+    writeFileSync(path, JSON.stringify(full));
+    const roomless = openBoards(path, store.database, true, true).get("rules");
+    assert.equal(roomless.components.length, 12);
+    const table = queryBoard(store.database, validateBoard(roomless), now, definitions).components[0].result;
+    assert.deepEqual(table.columns.map((column) => column.label), ["运行次数", "输出 token", "估算金额", "失败率（平均）"]);
+    // Four runs, one of them failed, as the old failure rate counted.
+    assert.deepEqual(table.rows.map((row) => [row.label, ...row.series.map((item) => item.value)]), [["规则一", 4, 60, 60, 0.25]]);
+    assert.deepEqual(openBoards(path, store.database, true, true).get("rules"), roomless);
     writeFileSync(path, saved);
     const bare = validateBoard(openBoards(path, store.database).get("rules"));
     assert.deepEqual(bare.components.map((component) => component.id), ["mixed", "runs"]);

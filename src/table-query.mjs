@@ -189,8 +189,11 @@ function groupKey(engine, value, grain) {
   return { key: toText(value, engine.timezone), label: toText(value, engine.timezone) };
 }
 
-/** Splits rows by one field and sorts. Charts keep `limit` groups, and totals of the rest go to "other" when they can be added up; tables keep all and start from the newest day. */
-function split(engine, tableId, group, rows, columns, { limit = Infinity, range, timeField }) {
+/**
+ * Splits rows by one field and sorts. Charts keep `limit` groups, and totals of the rest go to "other" when they can be added up; tables keep all and start from the newest day.
+ * Only charts fill in the days without rows, so their axis stays continuous; a table lists the groups that have rows.
+ */
+function split(engine, tableId, group, rows, columns, { limit = Infinity, range, timeField, fill = true }) {
   const field = engine.field(tableId, group.field_id);
   const found = new Map();
   let dated = false;
@@ -203,13 +206,13 @@ function split(engine, tableId, group, rows, columns, { limit = Infinity, range,
     else found.set(key, { key, label, records: [row] });
   }
   const timeline = dated || field.type === "datetime" || field.type === "date";
-  if (timeline && field.id === timeField) {
+  if (fill && timeline) {
     // The board's own time field draws every day of the range, including days without rows.
-    for (const bucket of enumerateBuckets(range, group.grain ?? "day")) if (!found.has(bucket.key)) found.set(bucket.key, { key: bucket.key, label: bucket.label, records: [] });
-  } else if (timeline) {
-    fillTimeline(found, group.grain ?? "day");
+    if (field.id === timeField) {
+      for (const bucket of enumerateBuckets(range, group.grain ?? "day")) if (!found.has(bucket.key)) found.set(bucket.key, { key: bucket.key, label: bucket.label, records: [] });
+    } else fillTimeline(found, group.grain ?? "day");
+    if (found.size > MAX_GROUPS) throw new BoardError(`按这个粒度会超过 ${MAX_GROUPS} 个分组，请换更粗的粒度或缩短时间`);
   }
-  if (timeline && found.size > MAX_GROUPS) throw new BoardError(`按这个粒度会超过 ${MAX_GROUPS} 个分组，请换更粗的粒度或缩短时间`);
   const sort = group.sort ?? (timeline ? { type: "group", order: limit === Infinity ? "desc" : "asc" } : { type: "value", order: "desc" });
   const sign = sort.order === "asc" ? 1 : -1;
   // Same rule as the built-in measures: a group that has no value at all is not drawn.
@@ -252,13 +255,13 @@ function arrange(engine, component, filter, range) {
   const base = { table, columns, note: notes.join(" "), rows };
   if (!first) return base;
   const wide = component.presentation === "table";
-  const outer = split(engine, table.id, first, rows, columns, { range, timeField, limit: wide ? Infinity : 8 });
+  const outer = split(engine, table.id, first, rows, columns, { range, timeField, limit: wide ? Infinity : 8, fill: !wide });
   base.groups = outer.items;
   base.groupLabel = engine.field(table.id, first.field_id).name;
   if (!second) return base;
   base.groupLabel += ` / ${engine.field(table.id, second.field_id).name}`;
   if (wide) {
-    base.groups = outer.items.flatMap((group) => split(engine, table.id, second, group.records, columns, { range, timeField: "" }).items
+    base.groups = outer.items.flatMap((group) => split(engine, table.id, second, group.records, columns, { range, timeField: "", fill: false }).items
       .map((item) => ({ key: JSON.stringify([group.key, item.key]), label: `${group.label} / ${item.label}`, records: item.records })));
     return base;
   }
