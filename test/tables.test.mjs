@@ -3,7 +3,7 @@ import { mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "n
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
-import { createEngine } from "../src/compute.mjs";
+import { createEngine, matches } from "../src/compute.mjs";
 import { CellError, parseFormula, rewriteRefs, runFormula } from "../src/formula.mjs";
 import { builtinBoards, openBoards } from "../src/boards.mjs";
 import { hasCostField, priceTables, readPrices } from "../src/prices.mjs";
@@ -343,6 +343,37 @@ test("renaming an option keeps its cells, and removing one can be undone", () =>
     call("POST", "/api/tables/undo", { token: removed.undo });
     assert.deepEqual(cells(), ["处理中", "完成", undefined]);
   });
+});
+
+test("a chart keeps every row past eight groups, and a checkbox matches the word it shows", () => {
+  withTables(({ store, tables }) => {
+    const { id, fields: [name, amount] } = tables.createTable("成绩");
+    const room = add(tables, () => createEngine(store.database, tables.data, { now }), id, { name: "班", type: "text" });
+    for (let n = 1; n <= 10; n += 1) tables.addRow(id, { [name.id]: `第${n}`, [amount.id]: n, [room]: "甲" });
+    const board = (group_by, rollup = "AVERAGE") => ({
+      id: "b", title: "表", builtin: false, filter: { range: { kind: "relative", preset: "last_7_days" }, timezone: "UTC" },
+      components: [{ id: "c", title: "组件", table: id, presentation: "bar", time_field: "", series: [{ field_id: amount.id, rollup }], group_by }],
+      layout: [{ component_id: "c", x: 0, y: 0, w: 6, h: 4 }],
+    });
+    const ask = (group_by, rollup) => queryBoard(store.database, board(group_by, rollup), now, tables.data).components[0].result;
+    const buckets = ask([{ field_id: name.id }]).buckets;
+    assert.deepEqual(buckets.map((bucket) => bucket.label), ["第10", "第9", "第8", "第7", "第6", "第5", "第4", "其他"]);
+    assert.equal(buckets.at(-1).value, 2);
+    assert.equal(queryDetail(store.database, board([{ field_id: name.id }], "MAX"), { component_id: "c", key: "other" }, now, tables.data).total, 3);
+    const split = ask([{ field_id: room }, { field_id: name.id }]);
+    assert.equal(split.columns.at(-1).label, "其他");
+    assert.equal(split.buckets[0].series.at(-1).value, 2);
+    assert.equal(queryDetail(store.database, board([{ field_id: room }, { field_id: name.id }]), { component_id: "c", key: "甲", series_key: split.columns.at(-1).key }, now, tables.data).total, 3);
+  });
+  assert.deepEqual(["是", "否", "true", "false", "也许"].map((word) => evaluate(`[a] = "${word}"`, { a: true })), [true, false, true, false, false]);
+  assert.equal(evaluate('[a] = "否"', { a: false }), true);
+  assert.equal(evaluate("[a] = [b]", { a: true, b: false }), false);
+  assert.deepEqual(["是", "true", "否", "false"].map((word) => evaluate(`CONTAIN([a], "${word}")`, { a: true })), [true, true, false, false]);
+  assert.equal(evaluate('CONTAIN("true", "true")'), true);
+  assert.equal(evaluate('CONTAIN("是", "true")'), false);
+  assert.equal(matches(true, "contains", "true", "UTC"), true);
+  assert.equal(matches(true, "not_contains", "false", "UTC"), true);
+  assert.equal(matches("是", "contains", "true", "UTC"), false);
 });
 
 test("a table grouped by dates lists only the days that have rows", () => {

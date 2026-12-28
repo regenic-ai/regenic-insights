@@ -825,18 +825,22 @@ function dimensionKey(row, dimension) {
   return value || "(空)";
 }
 
-/** A group stays when any compared measure has a value; groups without the main one sort last. */
+/** A group stays when any compared measure has a value; groups without the main one sort last. Counts and token sums fold the rest into "other". Rates and medians keep the first groups only. */
 function capGroups(groups, measure, limit = 8, measures = [measure]) {
   const additive = ADDITIVE.has(measure);
-  if (!additive) {
+  const tokens = TOKEN_FIELDS.includes(measure);
+  if (!additive && !tokens) {
     return groups
       .map((group) => ({ ...group, score: measureValue(measure, group.records).value }))
       .sort(byScore)
       .filter((group) => group.score != null || measures.some((item) => measureValue(item, group.records).value != null))
       .slice(0, limit);
   }
-  const named = groups.filter((group) => group.key !== "other");
-  const folded = groups.filter((group) => group.key === "other").flatMap((group) => group.records);
+  const usable = tokens
+    ? groups.filter((group) => measureValue(measure, group.records).value != null || measures.some((item) => measureValue(item, group.records).value != null))
+    : groups;
+  const named = usable.filter((group) => group.key !== "other");
+  const folded = usable.filter((group) => group.key === "other").flatMap((group) => group.records);
   const scored = named
     .map((group) => ({ ...group, score: measureValue(measure, group.records).value ?? 0 }))
     .sort(byScore);

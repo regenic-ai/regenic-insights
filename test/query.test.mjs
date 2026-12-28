@@ -133,6 +133,40 @@ test("rejects a pie of failure rate, keeps boards outside the analytics file, an
   }
 });
 
+test("token charts fold extra recipes into other, and failure rate keeps the first eight", () => {
+  const { store, root } = tempStore();
+  try {
+    for (let index = 1; index <= 10; index += 1) {
+      store.apply({
+        ...run(`t${index}`, index === 10 ? "failed" : "completed", "2026-12-01T00:00:00.000Z", String(index), `recipe-${index}`),
+        record: {
+          ...run(`t${index}`, index === 10 ? "failed" : "completed", "2026-12-01T00:00:00.000Z", String(index), `recipe-${index}`).record,
+          output_tokens: index,
+        },
+      });
+    }
+    const board = (measure) => ({
+      id: "split",
+      title: "拆分",
+      builtin: false,
+      filter: { range: { kind: "absolute", from: "2026-12-01T00:00:00.000Z", to: "2026-12-02T00:00:00.000Z" }, timezone: "UTC" },
+      components: [{ id: "by", title: "按链路", dataset: "work_runs", measure, presentation: "bar", split: "recipe_id" }],
+      layout: [{ component_id: "by", x: 0, y: 0, w: 6, h: 4 }],
+    });
+    const tokens = queryBoard(store.database, board("output_tokens"), now);
+    const buckets = component(tokens, "by").buckets;
+    assert.equal(buckets.length, 8);
+    assert.deepEqual(buckets.map((bucket) => bucket.label), ["recipe-10", "recipe-9", "recipe-8", "recipe-7", "recipe-6", "recipe-5", "recipe-4", "其他"]);
+    assert.equal(buckets.at(-1).value, 6);
+    assert.equal(queryDetail(store.database, board("output_tokens"), { component_id: "by", key: "other" }, now).total, 3);
+    const rates = component(queryBoard(store.database, board("failure_rate"), now), "by").buckets;
+    assert.equal(rates.length, 8);
+    assert.equal(rates.some((bucket) => bucket.key === "other"), false);
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
 test("saved list columns pick up the new run counts once", () => {
   const { root } = tempStore();
   try {

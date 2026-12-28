@@ -166,6 +166,9 @@ export function pageHtml() {
   .hits button:hover { background: linear-gradient(transparent, var(--hover)); }
   .pt { position: absolute; width: 9px; height: 9px; margin: -4.5px 0 0 -4.5px; border-radius: 50%; border: 2px solid; background: var(--card); transition: transform .12s; }
   .pt:hover { transform: scale(1.5); }
+  .pt.bad { border-color: var(--bad); }
+  .lv { position: absolute; transform: translate(-50%, -130%); font-size: 11px; color: var(--ink-2); font-variant-numeric: tabular-nums; white-space: nowrap; pointer-events: none; }
+  .lv.bad { color: var(--bad); }
   .series-legend { display: flex; flex-wrap: wrap; gap: 4px 12px; margin-bottom: 8px; font-size: 12px; color: var(--ink-2); }
   .dot { display: inline-block; width: 8px; height: 8px; border-radius: 3px; margin-right: 6px; vertical-align: 0; }
 
@@ -1231,8 +1234,10 @@ function lineHtml(component, series) {
   const count = first.length;
   const xOf = function (index) { return count <= 1 ? 50 : (index / (count - 1)) * 100; };
   const yOf = function (value) { return 100 - ((value - min) / scale) * 88; };
+  const showValues = !empty && series.length === 1 && count <= 14;
   const shapes = series.map(function (line, index) {
-    const color = COLORS[index % COLORS.length];
+    const drawn = line.points.filter(function (point) { return point.value != null; });
+    const color = drawn.length && drawn.every(function (point) { return point.value < 0; }) ? "var(--bad)" : COLORS[index % COLORS.length];
     const segments = [];
     let run = [];
     line.points.forEach(function (point, pointIndex) {
@@ -1258,11 +1263,21 @@ function lineHtml(component, series) {
     hits = '<div class="hits">' + first.map(function (point) {
       return '<button type="button" data-key="' + esc(point.key) + '" data-series="' + esc(series[0].key) + '" title="' + esc(point.label + "：" + fmt(seriesMeasure(component, series[0]), point.value, point.style, point.unit)) + '"></button>';
     }).join("") + "</div>";
+    if (!empty) {
+      hits += first.map(function (point, pointIndex) {
+        if (point.value == null) return "";
+        const bad = point.value < 0;
+        const value = fmt(seriesMeasure(component, series[0]), point.value, point.style, point.unit);
+        return (showValues ? '<span class="lv' + (bad ? " bad" : "") + '" style="left:' + xOf(pointIndex) + "%;top:" + yOf(point.value) + '%">' + esc(value) + "</span>" : "") +
+          (bad || showValues ? '<i class="pt' + (bad ? " bad" : "") + '" style="left:' + xOf(pointIndex) + "%;top:" + yOf(point.value) + "%;border-color:" + (bad ? "var(--bad)" : COLORS[0]) + '"></i>' : "");
+      }).join("");
+    }
   } else if (!empty) {
     hits = series.map(function (line, index) {
       return line.points.map(function (point, pointIndex) {
         if (point.value == null) return "";
-        return '<button type="button" class="pt" style="left:' + xOf(pointIndex) + "%;top:" + yOf(point.value) + "%;border-color:" + COLORS[index % COLORS.length] + '" data-key="' + esc(point.key) + '" data-series="' + esc(line.key) + '" title="' + esc(seriesName(line) + " · " + point.label + "：" + fmt(seriesMeasure(component, line), point.value, point.style, point.unit)) + '"></button>';
+        const bad = point.value < 0;
+        return '<button type="button" class="pt' + (bad ? " bad" : "") + '" style="left:' + xOf(pointIndex) + "%;top:" + yOf(point.value) + "%;border-color:" + (bad ? "var(--bad)" : COLORS[index % COLORS.length]) + '" data-key="' + esc(point.key) + '" data-series="' + esc(line.key) + '" title="' + esc(seriesName(line) + " · " + point.label + "：" + fmt(seriesMeasure(component, line), point.value, point.style, point.unit)) + '"></button>';
       }).join("");
     }).join("");
   }

@@ -190,7 +190,7 @@ function groupKey(engine, value, grain) {
 }
 
 /**
- * Splits rows by one field and sorts. Charts keep `limit` groups, and totals of the rest go to "other" when they can be added up; tables keep all and start from the newest day.
+ * Splits rows by one field and sorts. Charts keep `limit` groups, and the rest go to "other"; tables keep all and start from the newest day.
  * Only charts fill in the days without rows, so their axis stays continuous; a table lists the groups that have rows.
  */
 function split(engine, tableId, group, rows, columns, { limit = Infinity, range, timeField, fill = true }) {
@@ -225,7 +225,7 @@ function split(engine, tableId, group, rows, columns, { limit = Infinity, range,
     return sign * (left.score - right.score) || byLabel(left, right);
   });
   if (timeline || scored.length <= limit) return { items: scored, timeline };
-  if (!columns.every(adds)) return { items: scored.slice(0, limit), timeline };
+  // The groups past the chart's limit stay in "other" and are summarised the same way, including an average, a maximum or a minimum.
   const rest = scored.slice(limit - 1).flatMap((item) => item.records);
   return { items: [...scored.slice(0, limit - 1), { key: "other", label: "其他", records: rest }], timeline };
 }

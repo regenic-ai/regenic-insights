@@ -252,7 +252,35 @@ function truthy(raw) {
 }
 
 function sameText(value, timezone) {
-  return value instanceof Date ? String(value.getTime()) : typeof value === "boolean" ? String(value) : toText(value, timezone).trim();
+  return value instanceof Date ? String(value.getTime()) : toText(value, timezone).trim();
+}
+
+/** A checkbox is shown as 是 or 否. Comparisons written before that, with true or false, still match. */
+function shownCheckbox(text) {
+  if (text === "true" || text === "是") return "是";
+  if (text === "false" || text === "否") return "否";
+  return text;
+}
+
+function holdsBoolean(value) {
+  if (typeof value === "boolean") return true;
+  return Array.isArray(value) && value.some(holdsBoolean);
+}
+
+/** Whether the shown text contains the needle. A checkbox also matches true/false, the same way equality does. */
+export function containsText(haystack, needle, timezone, ignoreCase = false) {
+  if (isBlank(needle)) return false;
+  let text = toText(haystack, timezone);
+  let want = toText(needle, timezone);
+  if (holdsBoolean(haystack) || holdsBoolean(needle)) {
+    text = shownCheckbox(text.trim());
+    want = shownCheckbox(want.trim());
+  }
+  if (ignoreCase) {
+    text = text.toLowerCase();
+    want = want.toLowerCase();
+  }
+  return want !== "" && text.includes(want);
 }
 
 /** Text used to decide whether two cells are equal. Links to the same table compare by record, anything else by what is shown. */
@@ -265,7 +293,8 @@ export function matchKeys(left, right, timezone) {
       return [sameText(left, timezone), sameText(right, timezone)];
     }
   }
-  return [sameText(left, timezone), sameText(right, timezone)];
+  const keys = [sameText(left, timezone), sameText(right, timezone)];
+  return typeof scalar(left) === "boolean" || typeof scalar(right) === "boolean" ? keys.map(shownCheckbox) : keys;
 }
 
 export function equals(left, right, timezone) {
@@ -432,8 +461,7 @@ const FUNCTIONS = {
   CONTAIN: {
     args: [2, MANY], usage: "CONTAIN([字段], 文字)", note: "是否含有这段文字", type: "checkbox",
     run: (args, context) => {
-      const text = toText(args[0], context.timezone);
-      return flat(args.slice(1)).some((value) => !isBlank(value) && text.includes(toText(value, context.timezone)));
+      return flat(args.slice(1)).some((value) => containsText(args[0], value, context.timezone));
     },
   },
   SUBSTITUTE: {

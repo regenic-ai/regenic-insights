@@ -1,4 +1,4 @@
-import { CellError, equals, formulaRefs, formulaType, isBlank, LinkValue, matchKeys, midnight, order, parseFormula, rewriteRefs, runFormula, scalar, toDate, toText } from "./formula.mjs";
+import { CellError, containsText, equals, formulaRefs, formulaType, isBlank, LinkValue, matchKeys, midnight, order, parseFormula, rewriteRefs, runFormula, scalar, toDate, toText } from "./formula.mjs";
 import { BoardError } from "./shared.mjs";
 
 export const RUN_STATUS = { running: "运行中", waiting_human: "等人工", completed: "成功", failed: "失败", cancelled: "已取消" };
@@ -605,7 +605,7 @@ export function matches(raw, operator, compared, timezone) {
   if (operator === "intersects") return against.some((item) => !isBlank(item) && cells.some((cell) => equals(cell, item, timezone)));
   if (operator === "disjoint") return !against.some((item) => !isBlank(item) && cells.some((cell) => equals(cell, item, timezone)));
   if (operator === "contains" || operator === "not_contains") {
-    const found = !isBlank(wanted) && toText(value, timezone).toLowerCase().includes(toText(wanted, timezone).toLowerCase());
+    const found = containsText(value, wanted, timezone, true);
     return operator === "contains" ? found : !found;
   }
   // A blank never equals anything. "Is empty" is the way to ask for blanks.
