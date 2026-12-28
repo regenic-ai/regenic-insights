@@ -545,13 +545,39 @@ test("a line chart fills towards zero and keeps the colour of its legend", () =>
   // Zero is the bottom without negatives, 56 in the middle of -10 to 10, and 12 (the top of the scale) when all are below.
   for (const [values, zero] of [[[5, 10], 100], [[10, -10], 56], [[-5, -10], 12]]) {
     const html = draw([line("a", values)]);
-    assert.deepEqual([area(html)[0], area(html).at(-1)], [[0, zero], [100, zero]]);
+    assert.deepEqual([area(html)[0], area(html).at(-1)], [[25, zero], [75, zero]]);
     assert.ok(html.includes(zero === 100 ? '<i class="gridline base" style="bottom:0">' : `<i class="gridline base" style="top:${zero}%">`));
   }
   assert.match(draw([line("a", [-5, -10])]), /<polyline fill="none" stroke="var\(--bad\)"/);
   const two = draw([line("a", [5, 10]), line("b", [-5, -10])]);
   assert.deepEqual([...two.matchAll(/<polyline fill="none" stroke="([^"]*)"/g)].map((found) => found[1]), ["blue", "green"]);
   assert.equal(two.match(/class="pt bad"/g).length, 2);
+  // Each point is in the middle of the area that opens it, and the dots of a single line let the click through.
+  assert.deepEqual([...draw([line("a", [1, 2, 3, 4])]).matchAll(/<i class="pt" style="left:([\d.]+)%/g)].map((found) => Number(found[1])), [12.5, 37.5, 62.5, 87.5]);
+  assert.match(source, /\n  i\.pt \{ pointer-events: none; \}/);
+});
+
+test("a checkbox and a text find each other the same way with and without the index", () => {
+  withTables(({ store, tables }) => {
+    const engine = () => createEngine(store.database, tables.data, { now });
+    const words = tables.createTable("文字");
+    const word = words.fields[0].id;
+    for (const text of ["true", "是", "false", "否", "也许"]) tables.addRow(words.id, { [word]: text });
+    const boxes = tables.createTable("勾选");
+    const flag = add(tables, engine, boxes.id, { name: "勾", type: "checkbox" });
+    for (const checked of [true, false]) tables.addRow(boxes.id, { [flag]: checked });
+    const pair = (from, theirs, to, mine, label) => {
+      const where = [{ field_id: theirs, operator: "==", value: { type: "field_ref", field_id: mine } }];
+      const never = { field_id: theirs, operator: "==", value: { type: "constant", value: "没有" } };
+      const count = (name, conditions, conjunction) => add(tables, engine, to, { name: label + name, type: "lookup", from, select: theirs, where: conditions, conjunction, aggregate: "counta" });
+      return [count("索引", where), count("逐行", [...where, never], "or")];
+    };
+    const asked = [[boxes.id, pair(words.id, word, boxes.id, flag, "勾找字")], [words.id, pair(boxes.id, flag, words.id, word, "字找勾")], [words.id, pair(words.id, word, words.id, word, "字找字")]];
+    const read = engine();
+    const counts = asked.map(([id, fields]) => fields.map((field) => read.rows(id).map((row) => read.value(id, row, field))));
+    // Two plain texts stay apart: only a checkbox stands for both spellings.
+    assert.deepEqual(counts, [[[2, 2], [2, 2]], [[1, 1, 1, 1, 0], [1, 1, 1, 1, 0]], [[1, 1, 1, 1, 1], [1, 1, 1, 1, 1]]]);
+  });
 });
 
 test("converting a computed time uses the time zone of the page", () => {

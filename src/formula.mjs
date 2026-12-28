@@ -256,7 +256,7 @@ function sameText(value, timezone) {
 }
 
 /** A checkbox is shown as 是 or 否. Comparisons written before that, with true or false, still match. */
-function shownCheckbox(text) {
+export function shownCheckbox(text) {
   if (text === "true" || text === "是") return "是";
   if (text === "false" || text === "否") return "否";
   return text;

@@ -157,16 +157,21 @@ export function pageHtml() {
   .series-legend .soft { color: var(--muted); }
   .xaxis { display: flex; gap: 8px; padding-top: 6px; }
   .xaxis span { flex: 1; min-width: 0; text-align: center; color: var(--muted); font-size: 11px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .xaxis.even { gap: 0; }
+  .xaxis.even span { padding: 0 4px; }
   .nodata { position: absolute; inset: 0 0 18px; display: grid; place-items: center; color: var(--muted); font-size: 12px; pointer-events: none; }
   .nodata span { padding: 3px 10px; border-radius: 99px; background: var(--card); }
   svg.lines { position: absolute; inset: 0; width: 100%; height: 100%; overflow: visible; }
   svg.lines polyline { stroke-width: 2; vector-effect: non-scaling-stroke; }
-  .hits { position: absolute; inset: 0; display: flex; }
+  /* Reaches below the plot, so a dot sitting on the bottom line is covered as a whole. */
+  .hits { position: absolute; inset: 0 0 -5px; display: flex; }
   .hits button { flex: 1; }
   .hits button:hover { background: linear-gradient(transparent, var(--hover)); }
   .pt { position: absolute; width: 9px; height: 9px; margin: -4.5px 0 0 -4.5px; border-radius: 50%; border: 2px solid; background: var(--card); transition: transform .12s; }
   .pt:hover { transform: scale(1.5); }
   .pt.bad { border-color: var(--bad); }
+  /* The dots of a single line only mark it; the areas under them take the click and show the note. */
+  i.pt { pointer-events: none; }
   .lv { position: absolute; transform: translate(-50%, -130%); font-size: 11px; color: var(--ink-2); font-variant-numeric: tabular-nums; white-space: nowrap; pointer-events: none; }
   .lv.bad { color: var(--bad); }
   .series-legend { display: flex; flex-wrap: wrap; gap: 4px 12px; margin-bottom: 8px; font-size: 12px; color: var(--ink-2); }
@@ -1141,9 +1146,10 @@ function gridlines(zero) {
   return '<i class="gridline" style="top:0"></i><i class="gridline" style="top:33%"></i><i class="gridline" style="top:66%"></i><i class="gridline' + (raised ? "" : " base") + '" style="bottom:0"></i>' +
     (raised ? '<i class="gridline base" style="top:' + zero + '%"></i>' : "");
 }
-function xaxis(labels) {
+/** "even" leaves no gap between the cells, so each label sits under a point drawn in the middle of its cell. */
+function xaxis(labels, even) {
   const step = Math.max(1, Math.ceil(labels.length / 10));
-  return '<div class="xaxis">' + labels.map(function (label, index) {
+  return '<div class="xaxis' + (even ? " even" : "") + '">' + labels.map(function (label, index) {
     return "<span>" + (index % step === 0 ? esc(axisLabel(label)) : "") + "</span>";
   }).join("") + "</div>";
 }
@@ -1235,7 +1241,8 @@ function lineHtml(component, series) {
   const scale = (max - min) || 1;
   const first = series[0] ? series[0].points : [];
   const count = first.length;
-  const xOf = function (index) { return count <= 1 ? 50 : (index / (count - 1)) * 100; };
+  // The middle of the area that opens this point, which is also where its label is.
+  const xOf = function (index) { return ((index + 0.5) / count) * 100; };
   const yOf = function (value) { return 100 - ((value - min) / scale) * 88; };
   const showValues = !empty && series.length === 1 && count <= 14;
   const shapes = series.map(function (line, index) {
@@ -1288,7 +1295,7 @@ function lineHtml(component, series) {
   return legend + '<div class="chart"><div class="plot">' + gridlines(yOf(0)) +
     (empty ? "" : '<svg class="lines" viewBox="0 0 100 100" preserveAspectRatio="none">' + shapes + "</svg>") +
     hits + "</div>" +
-    xaxis(first.map(function (point) { return point.label; })) +
+    xaxis(first.map(function (point) { return point.label; }), true) +
     (empty ? '<div class="nodata"><span>这段时间没有数据</span></div>' : "") + "</div>";
 }
 

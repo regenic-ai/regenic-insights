@@ -1,4 +1,4 @@
-import { CellError, containsText, equals, formulaRefs, formulaType, isBlank, LinkValue, matchKeys, midnight, order, parseFormula, rewriteRefs, runFormula, scalar, toDate, toText } from "./formula.mjs";
+import { CellError, containsText, equals, formulaRefs, formulaType, isBlank, LinkValue, matchKeys, midnight, order, parseFormula, rewriteRefs, runFormula, scalar, shownCheckbox, toDate, toText } from "./formula.mjs";
 import { BoardError } from "./shared.mjs";
 
 export const RUN_STATUS = { running: "运行中", waiting_human: "等人工", completed: "成功", failed: "失败", cancelled: "已取消" };
@@ -533,7 +533,8 @@ export function createEngine(database, data, { now = new Date(), timezone = "UTC
         return "";
       }
     }
-    return `text\n${toText(value, timezone).trim()}`;
+    // A checkbox equals both spellings of its value, so they share a key.
+    return `text\n${shownCheckbox(toText(value, timezone).trim())}`;
   }
 
   /** Only narrows the candidates; every condition is still tested on what it returns. */
