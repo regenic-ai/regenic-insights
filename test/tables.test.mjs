@@ -161,7 +161,11 @@ test("old prices become an ordinary table once", () => {
     const again = openTables(path, { initial: () => assert.fail("the old file is only read once") });
     assert.equal(again.data.tables[0].rows[0].cells.price_output_tokens, 5);
     assert.equal(priceTables(readPrices(join(root, "missing.json"))), null);
-    assert.deepEqual(openTables(join(root, "fresh.json")).data, { tables: [], system: {} });
+    const fresh = openTables(join(root, "fresh.json"));
+    assert.deepEqual(fresh.data.system.conversations.map((field) => field.name), ["运行次数", "成功数", "失败数", "未缓存输入", "缓存读", "缓存写", "输出 token"]);
+    // Added once: a field that was deleted stays deleted.
+    withStore(root, (store) => fresh.removeField("conversations", "run_count", createEngine(store.database, fresh.data, { now }).schema));
+    assert.equal(openTables(join(root, "fresh.json")).data.system.conversations.length, 6);
     writeFileSync(path, "{broken");
     openTables(path, { initial: () => priceTables(readPrices(old)) });
     assert.equal(readdirSync(root).filter((name) => name.includes("damaged")).length, 1);
@@ -220,60 +224,45 @@ test("table components count, sum, group, filter and drill down", () => {
   });
 });
 
-test("a table grouped twice says when it leaves rows out, and keeps the latest days", () => {
-  withTables(({ store, tables }) => {
-    let seq = 0;
-    for (let day = 1; day <= 30; day += 1) {
-      for (let recipe = 0; recipe < 5; recipe += 1) {
-        const at = `2026-11-${String(day).padStart(2, "0")}T01:00:00.000Z`;
-        store.apply({ seq: String(++seq), kind: "work_run", op: "upsert", record_id: `r${seq}`, at, record: { recipe_id: `recipe-${recipe}`, status: "completed", created_at: at, updated_at: at } });
-      }
-    }
-    const ask = (group_by) => queryBoard(store.database, {
-      id: "b", title: "表", builtin: false,
-      filter: { range: { kind: "absolute", from: "2026-11-01", to: "2026-12-01" }, timezone: "UTC" },
-      components: [{ id: "c", title: "组件", table: "work_runs", presentation: "table", count_all: true, group_by }],
-      layout: [{ component_id: "c", x: 0, y: 0, w: 6, h: 4 }],
-    }, new Date("2026-12-01T00:00:00.000Z"), tables.data).components[0].result;
-    const byDay = ask([{ field_id: "created_at", grain: "day" }, { field_id: "recipe_id" }]);
-    assert.equal(byDay.rows.length, 100);
-    assert.equal(byDay.rows[0].label, "2026-11-11 / recipe-0");
-    assert.equal(byDay.rows.at(-1).label, "2026-11-30 / recipe-4");
-    assert.equal(byDay.rows.reduce((sum, row) => sum + row.value, 0), 100);
-    assert.match(byDay.note, /共 150 行，只显示最近 100 行/);
-    const newestFirst = ask([{ field_id: "created_at", grain: "day", sort: { type: "group", order: "desc" } }, { field_id: "recipe_id" }]);
-    assert.equal(newestFirst.rows[0].label, "2026-11-30 / recipe-0");
-    assert.match(newestFirst.note, /只显示前 100 行/);
-    const byRecipe = ask([{ field_id: "recipe_id" }, { field_id: "created_at", grain: "day" }]);
-    assert.equal(byRecipe.rows.length, 100);
-    assert.equal(byRecipe.rows.some((row) => row.label.includes("2026-11-01")), false);
-    assert.equal(byRecipe.rows.some((row) => row.label.endsWith("2026-11-30")), true);
-    assert.match(byRecipe.note, /共 150 行，只显示最近 100 行/);
-  });
-});
-
-test("a date table sorted by value keeps the rows that sort puts first", () => {
+test("tables show every group, a page at a time, newest day first", () => {
   withTables(({ store, tables }) => {
     let seq = 0;
     for (let day = 1; day <= 30; day += 1) {
       for (let recipe = 0; recipe < 5; recipe += 1) {
         for (let n = 0; n < day; n += 1) {
           const at = `2026-11-${String(day).padStart(2, "0")}T01:00:00.000Z`;
-          store.apply({ seq: String(++seq), kind: "work_run", op: "upsert", record_id: `r${seq}`, at, record: { recipe_id: `recipe-${recipe}`, status: "completed", created_at: at, updated_at: at } });
+          store.apply({ seq: String(++seq), kind: "work_run", op: "upsert", record_id: `r${seq}`, at, record: { recipe_id: `recipe-${recipe}`, status: "completed", created_at: at, updated_at: at, result_summary: `第 ${seq} 次` } });
         }
       }
     }
-    const result = queryBoard(store.database, {
+    const later = new Date("2026-12-01T00:00:00.000Z");
+    const board = (group_by) => ({
       id: "b", title: "表", builtin: false,
       filter: { range: { kind: "absolute", from: "2026-11-01", to: "2026-12-01" }, timezone: "UTC" },
-      components: [{ id: "c", title: "组件", table: "work_runs", presentation: "table", count_all: true, group_by: [{ field_id: "created_at", grain: "day", sort: { type: "value", order: "asc" } }, { field_id: "recipe_id" }] }],
+      components: [{ id: "c", title: "组件", table: "work_runs", presentation: "table", count_all: true, group_by }],
       layout: [{ component_id: "c", x: 0, y: 0, w: 6, h: 4 }],
-    }, new Date("2026-12-01T00:00:00.000Z"), tables.data).components[0].result;
-    assert.equal(result.rows.length, 100);
-    assert.equal(result.rows[0].label, "2026-11-01 / recipe-0");
-    assert.equal(result.rows.at(-1).label, "2026-11-20 / recipe-4");
-    assert.equal(result.rows.some((row) => row.label.startsWith("2026-11-30")), false);
-    assert.match(result.note, /共 150 行，只显示前 100 行/);
+    });
+    const turn = (group_by, offset) => queryList(store.database, board(group_by), { component_id: "c", offset }, later, tables.data);
+    const day = { field_id: "created_at", grain: "day" };
+    const recipe = { field_id: "recipe_id" };
+    for (const groups of [[day, recipe], [recipe, day], [{ ...day, sort: { type: "value", order: "asc" } }, recipe]]) {
+      const pages = [0, 50, 100].map((offset) => turn(groups, offset));
+      assert.deepEqual(pages.map((page) => [page.offset, page.rows.length, page.total, page.note]), [[0, 50, 150, undefined], [50, 50, 150, undefined], [100, 50, 150, undefined]]);
+      const rows = pages.flatMap((page) => page.rows);
+      assert.equal(new Set(rows.map((row) => row.key)).size, 150);
+      assert.equal(rows.reduce((sum, row) => sum + row.value, 0), 2325);
+      assert.deepEqual(pages.map((page) => page.most), [30, 30, 30]);
+    }
+    assert.equal(turn([day, recipe], 0).rows[0].label, "2026-11-30 / recipe-0");
+    assert.equal(turn([day, recipe], 9999).rows.at(-1).label, "2026-11-01 / recipe-4");
+    assert.equal(turn([recipe, day], 0).rows[0].label, "recipe-0 / 2026-11-30");
+    assert.equal(turn([{ ...day, sort: { type: "group", order: "asc" } }, recipe], 0).rows[0].label, "2026-11-01 / recipe-0");
+    // One level pages as well instead of folding the rest into "other", and a row on a later page can be opened.
+    const single = turn([{ field_id: "result_summary" }], 2300);
+    assert.deepEqual([single.total, single.rows.length], [2325, 25]);
+    assert.equal(queryDetail(store.database, board([{ field_id: "result_summary" }]), { component_id: "c", key: single.rows.at(-1).key }, later, tables.data).total, 1);
+    const views = { ...board([day, recipe]), list_views: { c: { offset: 50 } } };
+    assert.equal(queryBoard(store.database, views, later, tables.data).components[0].result.offset, 50);
   });
 });
 
@@ -422,7 +411,7 @@ test("a conversation list shows, sorts by and keeps fields of the conversations 
     const board = {
       id: "b", title: "板", builtin: false,
       filter: { range: { kind: "relative", preset: "last_7_days" }, timezone: "UTC" },
-      components: [{ id: "list", dataset: "conversations", measure: "orchestration", presentation: "list", table_fields: [all, now7, twice, "first_response_minutes"], sort: `field:${now7}`, sort_dir: "asc", column_widths: { [`field:${all}`]: 90, "field:gone": 90 } }],
+      components: [{ id: "list", dataset: "conversations", measure: "orchestration", presentation: "list", table_fields: [all, now7, twice, "first_response_minutes"], sort: `field:${now7}`, sort_dir: "asc", base_columns_rev: 3, column_widths: { [`field:${all}`]: 90, "field:gone": 90 } }],
       layout: [{ component_id: "list", x: 0, y: 0, w: 12, h: 6 }],
     };
     const ask = (change = {}, filter = {}, offset = 0) => queryList(store.database, { ...board, filter: { ...board.filter, ...filter }, components: [{ ...board.components[0], ...change }] }, { component_id: "list", offset }, now, tables.data);
@@ -434,15 +423,15 @@ test("a conversation list shows, sorts by and keeps fields of the conversations 
     assert.deepEqual(read(ask({ sort_dir: "desc" }), now7), [["crm:1", 35], ["crm:2", 30], ["crm:3", null]]);
     assert.deepEqual(read(page, all), [["crm:2", 30], ["crm:1", 1035], ["crm:3", null]]);
     assert.deepEqual(read(page, twice), [["crm:2", 60], ["crm:1", 70], ["crm:3", null]]);
-    // The same runs as the token column beside it, whichever filter the board has.
+    // The field that comes with every conversations table counts the same runs, whichever filter the board has.
     for (const filter of [{}, { recipe_id: "recipe-1" }, { channel: "crm" }, { range: { kind: "absolute", from: "2026-09-30T00:00:00.000Z", to: "2026-10-02T00:00:00.000Z" } }]) {
-      for (const row of ask({}, filter).rows) assert.equal(row.cells[now7]?.number ?? null, row.output_tokens);
+      for (const row of ask({ table_fields: [now7, "output_tokens"] }, filter).rows) assert.deepEqual(row.cells[now7], row.cells.output_tokens);
     }
     const saved = validateBoard(board).components[0];
     assert.deepEqual(saved.column_widths, { [`field:${all}`]: 90 });
     assert.deepEqual(validateBoard({ ...board, components: [saved] }).components[0], saved);
     assert.equal(validateBoard({ ...board, components: [{ ...board.components[0], table_fields: [all] }] }).components[0].sort, "last_activity");
-    assert.throws(() => ask({ table_fields: Array.from({ length: 9 }, (_, index) => `f${index}`) }), BoardError);
+    assert.throws(() => ask({ table_fields: Array.from({ length: 21 }, (_, index) => `f${index}`) }), BoardError);
 
     // Deleting a field names the list, also when the list only reads it through another field.
     const call = (method, path) => handleTables({ method, url: new URL(`http://x${path}`), tables, engine, boards: [{ title: "板", components: [{ title: "列表", presentation: "list", table_fields: [twice] }] }] });
@@ -511,6 +500,87 @@ test("a field can change its type or linked table, keeping what converts", () =>
     assert.equal(change({ ...second, name: "数量", type: "number" }).undo, undefined);
   });
 });
+
+test("a link that leads nowhere is cleared and counted, not replaced by its explanation", () => {
+  withTables(({ store, tables, engine }) => {
+    seed(store);
+    const { id, fields: [name] } = tables.createTable("甲");
+    const other = tables.createTable("乙");
+    tables.addRow(other.id, { [other.fields[0].id]: "目标" });
+    const target = tables.data.tables[1].rows[0].id;
+    const gone = add(tables, engine, id, { name: "指向乙", type: "link", link_table: other.id });
+    const mixed = add(tables, engine, id, { name: "会话", type: "link", link_table: "conversations" });
+    tables.addRow(id, { [name.id]: "一", [gone]: target, [mixed]: "crm:1" });
+    tables.addRow(id, { [name.id]: "二", [mixed]: "another-kernel" });
+    tables.removeTable(other.id);
+    const cells = (fieldId) => tables.data.tables[0].rows.map((row) => row.cells[fieldId]);
+    const change = (field) => tables.saveField(id, field, engine().schema, engine());
+    const text = change({ id: gone, name: "指向乙", type: "text" });
+    assert.deepEqual([text.lost, cells(gone)], [1, [undefined, undefined]]);
+    tables.undo(text.undo);
+    assert.deepEqual(cells(gone), [target, undefined]);
+    const select = change({ id: mixed, name: "会话", type: "select", options: [] });
+    assert.deepEqual([select.lost, cells(mixed)], [1, ["订单1", undefined]]);
+    assert.deepEqual(engine().table(id).byId.get(mixed).options, ["订单1"]);
+  });
+});
+
+test("a link needs a table, unless its table was deleted after it was made", () => {
+  withTables(({ tables, engine }) => {
+    const { id, fields: [, amount] } = tables.createTable("甲");
+    const other = tables.createTable("乙");
+    assert.throws(() => add(tables, engine, id, { name: "关联", type: "link" }), /请选择要关联的表/);
+    assert.throws(() => tables.saveField(id, { ...amount, type: "link" }, engine().schema, engine()), /请选择要关联的表/);
+    const link = add(tables, engine, id, { name: "关联", type: "link", link_table: other.id });
+    tables.removeTable(other.id);
+    tables.saveField(id, { id: link, name: "改名", type: "link", link_table: other.id }, engine().schema, engine());
+    assert.equal(engine().table(id).byId.get(link).name, "改名");
+  });
+});
+
+test("a list field that asks for too much leaves the rest of the board alone", () => {
+  withTables(({ store, tables, engine }) => {
+    seed(store);
+    const heavy = add(tables, engine, "conversations", { name: "慢", type: "lookup", from: "work_runs", select: "output_tokens", where: [{ field_id: "output_tokens", operator: "non_empty" }], aggregate: "sum" });
+    // Stands in for a run table too large to compare row by row.
+    const large = () => {
+      const real = engine();
+      const rows = real.rows;
+      const many = new Proxy(rows("work_runs"), { get: (list, key) => (key === "length" ? 50_000_000 : list[key]) });
+      real.rows = (tableId, range) => (tableId === "work_runs" ? many : rows(tableId, range));
+      return real;
+    };
+    const board = {
+      id: "b", title: "板", filter: { range: { kind: "relative", preset: "last_7_days" }, timezone: "UTC" },
+      components: [{ id: "list", dataset: "conversations", measure: "orchestration", presentation: "list", base_columns_rev: 3, table_fields: [heavy] }, { id: "runs", title: "次数", dataset: "work_runs", measure: "run_count", presentation: "number" }],
+      layout: [{ component_id: "list", x: 0, y: 0, w: 12, h: 4 }, { component_id: "runs", x: 0, y: 4, w: 4, h: 2 }],
+    };
+    const [list, runs] = queryBoard(store.database, board, now, tables.data, large).components;
+    assert.match(list.result.error, /「慢」要比对的数据太多/);
+    assert.equal(runs.result.value, 4);
+    // Reading it again says the same thing instead of blaming a loop.
+    const again = large();
+    const row = again.rows("conversations")[0];
+    for (let time = 0; time < 2; time += 1) assert.throws(() => again.value("conversations", row, heavy), /要比对的数据太多/);
+  });
+});
+
+test("helper fields are marked for the pickers", () => {
+  withTables(({ tables, engine }) => {
+    const call = (method, path, body) => handleTables({ method, url: new URL(`http://x${path}`), body, tables, engine, boards: [] });
+    const { id } = call("POST", "/api/tables/work_runs/fields", { name: "单价", type: "formula", expression: "2", helper: true });
+    const shown = () => call("GET", "/api/tables").tables.find((table) => table.id === "work_runs").fields.find((field) => field.id === id);
+    assert.equal(shown().helper, true);
+    call("PUT", `/api/tables/work_runs/fields/${id}`, { name: "单价", type: "formula", expression: "2" });
+    assert.equal(shown().helper, undefined);
+    const data = priceTables({ currency: "CNY", default: { output_tokens: 1 }, recipes: {} });
+    assert.deepEqual(data.system.work_runs.filter((field) => !field.helper).map((field) => field.name), ["估算金额"]);
+  });
+});
+
+function withStore(root, run) {
+  run(openStore(join(root, "extra.sqlite")));
+}
 
 function withTables(run) {
   const root = mkdtempSync(join(tmpdir(), "insights-"));

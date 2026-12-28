@@ -128,8 +128,16 @@ function picks(pairs, value) {
 }
 function fieldPicks(fields, value, empty, tableId) {
   const known = !value || fields.some(function (field) { return field.id === value; });
+  const plain = fields.filter(function (field) { return !field.helper; });
+  const groups = [["自己添加的", plain.filter(function (field) { return !field.system; })], ["来自 Regenic", plain.filter(function (field) { return field.system; })], ["中间字段", fields.filter(function (field) { return field.helper; })]]
+    .filter(function (group) { return group[1].length; });
+  const options = function (list) { return picks(list.map(function (field) { return [field.id, field.name]; }), value); };
   return (empty == null ? "" : '<option value="">' + esc(empty) + "</option>") + (known ? "" : '<option value="' + esc(value) + '" selected>' + esc(lostName(tableId + "/" + value, "字段")) + "</option>") +
-    picks(fields.map(function (field) { return [field.id, field.name]; }), value);
+    (groups.length < 2 ? options(fields) : groups.map(function (group) { return '<optgroup label="' + group[0] + '">' + options(group[1]) + "</optgroup>"; }).join(""));
+}
+/** Helpers only feed other fields, so they come last wherever fields are offered. */
+function inOrder(fields) {
+  return fields.filter(function (field) { return !field.helper; }).concat(fields.filter(function (field) { return field.helper; }));
 }
 function lostName(key, kind) { return REMOVED[key] ? REMOVED[key] + "（已删除）" : kind + "已不存在"; }
 function tablePicks(value) {
@@ -469,7 +477,7 @@ function chooseSource(id) {
   }
   fieldDraft.where = [{ field_id: (pair ? pair[0] : from.fields[0]).id, operator: "==", value: { type: "field_ref", field_id: pair ? pair[1].id : "" } }];
   const used = pair ? pair[0].id : "";
-  const best = from.fields.filter(function (field) { return field.id !== used && field.result === "number"; })[0] || from.fields.filter(function (field) { return field.id !== used; })[0] || from.fields[0];
+  const best = from.fields.filter(function (field) { return field.id !== used && !field.helper && field.result === "number"; })[0] || from.fields.filter(function (field) { return field.id !== used; })[0] || from.fields[0];
   chooseSelect(best.id);
 }
 function chooseSelect(id) {
@@ -527,12 +535,13 @@ function paintField() {
   }
   if (draft.type === "lookup") html += lookupHtml(table, draft, section);
   if (draft.type === "formula") {
-    const inserts = table.fields.filter(function (field) { return field.id !== draft.id; });
+    const inserts = inOrder(table.fields.filter(function (field) { return field.id !== draft.id; }));
     html += section("公式", '<textarea class="area code" id="tf-formula" spellcheck="false" placeholder="[字段A] * [字段B]">' + esc(draft.expression || "") + "</textarea>" +
       '<div class="chips">' + inserts.map(function (field) { return '<button type="button" data-insert="[' + esc(field.name) + ']">' + esc(field.name) + "</button>"; }).join("") + "</div>", "点下面的字段插入") +
       section("函数", '<div class="chips">' + FUNCTIONS.map(function (item) { return '<button type="button" data-insert="' + esc(item.name) + '(" title="' + esc(item.usage + "　" + item.note) + '">' + esc(item.name) + "</button>"; }).join("") + "</div>", "悬停看用法");
   }
   if (draft.type === "number" || computed) html += section("数字格式", formatRow(draft.format, "tf"));
+  if (!primary) html += '<div class="section"><label class="toggle"><input type="checkbox" id="tf-helper"' + (draft.helper ? " checked" : "") + '>中间字段</label><p class="tnote">只给其他字段用，例如单价。勾选后，在选字段的地方排到最后。</p></div>';
   if (computed) html += section("结果预览", '<div id="tf-preview"></div>');
   $("#t-field").innerHTML = '<div class="panel-head"><h2>' + (saved ? "修改字段" : "添加字段") + '</h2><button class="close" id="tf-close" type="button" title="关闭">' + ICON.close + "</button></div>" +
     '<div class="panel-body">' + html + (primary ? '<p class="tnote">第一个字段用来识别每一行，不能单独删除。可以改名，或删除整张表。</p>' : "") + '<p class="terror" id="tf-error"></p></div>' +
@@ -573,6 +582,7 @@ function bindField(table, draft) {
     again();
   });
   on("#tf-link", function (value) { draft.link_table = value; if (!draft.name.trim() && value) { draft.name = tableOf(value).name; } again(); });
+  if ($("#tf-helper")) $("#tf-helper").onchange = function () { if ($("#tf-helper").checked) draft.helper = true; else delete draft.helper; };
   if ($("#tf-options")) $("#tf-options").oninput = function () { draft.options = $("#tf-options").value.split("\n"); };
   on("#tf-from", function (value) { chooseSource(value); again(); });
   on("#tf-select", function (value) { chooseSelect(value); again(); });
@@ -785,7 +795,7 @@ function paintTableDrawer() {
     button.onclick = function () {
       if (button.dataset.v === "count") component.count_all = true;
       else {
-        const first = table.fields.filter(function (field) { return isNumeric(field) && !field.system; }).pop() || table.fields.filter(isNumeric)[0];
+        const first = table.fields.filter(function (field) { return isNumeric(field) && !field.system && !field.helper; }).pop() || table.fields.filter(isNumeric)[0];
         if (!first) return toast("这张表还没有数字字段");
         if (component.count_all) component.series = [{ field_id: first.id, rollup: "SUM" }];
         delete component.count_all;
@@ -806,7 +816,7 @@ function paintTableDrawer() {
   });
   if ($("#dt-more")) $("#dt-more").onclick = function () {
     const used = component.series.map(function (item) { return item.field_id; });
-    const next = table.fields.filter(function (field) { return isNumeric(field) && used.indexOf(field.id) < 0; })[0] || table.fields.filter(isNumeric)[0];
+    const next = inOrder(table.fields).filter(function (field) { return isNumeric(field) && used.indexOf(field.id) < 0; })[0] || table.fields.filter(isNumeric)[0];
     component.series.push({ field_id: next.id, rollup: "SUM" });
     change();
   };

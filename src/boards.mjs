@@ -1,7 +1,7 @@
 import { randomBytes } from "node:crypto";
 import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { dirname } from "node:path";
-import { LIST_BASE_COLUMNS, LIST_BASE_COLUMNS_REV } from "./catalog.mjs";
+import { LIST_BASE_COLUMNS_REV, LIST_RUN_FIELDS } from "./catalog.mjs";
 import { moveCostMeasure } from "./prices.mjs";
 import { migrateListBaseColumns, migrateListFrozenColumns, validateBoard, BoardError } from "./query.mjs";
 
@@ -37,7 +37,7 @@ export function builtinBoards() {
       ["unreplied", "当前未回复", "conversations", "unreplied_count", "number"],
       ["waiting", "等待最久", "conversations", "unreplied_count", "table", { list_records: true }],
       ["by_source", "按渠道", "conversations", "first_response_median", "table", { split: "source" }],
-      ["orchestration", "会话编排列表", "conversations", "orchestration", "list", { sort: "last_activity" }],
+      ["orchestration", "会话编排列表", "conversations", "orchestration", "list", { sort: "last_activity", table_fields: [...LIST_RUN_FIELDS], base_columns_rev: LIST_BASE_COLUMNS_REV }],
     ], [
       ["median", 0, 0, 3, 2],
       ["p90", 3, 0, 3, 2],
@@ -58,8 +58,8 @@ export function builtinBoards() {
       }],
       ["daily_runs", "每日运行", "work_runs", "run_count", "bar", { grain: "day", measures: ["completed_count", "failed_count"] }],
       ["orchestration", "会话编排列表", "conversations", "orchestration", "list", {
-        sort: "failed_count",
-        base_columns: LIST_BASE_COLUMNS.filter((key) => key !== "cache_write_tokens"),
+        sort: "field:failed_count",
+        table_fields: LIST_RUN_FIELDS.filter((id) => id !== "cache_write_tokens"),
         base_columns_rev: LIST_BASE_COLUMNS_REV,
       }],
     ], [

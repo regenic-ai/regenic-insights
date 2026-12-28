@@ -40,7 +40,7 @@ export function priceTables(prices) {
   });
   const own = { field_id: "recipe", operator: "==", value: { type: "field_ref", field_id: "recipe_id" } };
   const fallback = { field_id: "recipe", operator: "empty" };
-  const lookup = (id, name, select, where, aggregate) => ({ id, name, type: "lookup", from: PRICE_TABLE, select, conjunction: "and", where: [where], aggregate });
+  const lookup = (id, name, select, where, aggregate) => ({ id, name, type: "lookup", from: PRICE_TABLE, select, conjunction: "and", where: [where], aggregate, helper: true });
   const part = ([token]) => `IF([$${token}] > 0, [$${token}] * IF([$own_price_rows] > 0, [$own_${token}], [$default_${token}]), 0)`;
   return {
     tables: [{
@@ -71,6 +71,12 @@ export function priceTables(prices) {
       ],
     },
   };
+}
+
+/** The unit prices looked up for the amounts were saved before a field could be marked as a helper. */
+export function markPriceHelpers(data) {
+  const ids = new Set(["own_price_rows", ...FIELDS.flatMap((token) => [`own_${token}`, `default_${token}`])]);
+  for (const field of data.system.work_runs ?? []) if (ids.has(field.id)) field.helper = true;
 }
 
 /** Whether the old cost measure lives on as a field. */

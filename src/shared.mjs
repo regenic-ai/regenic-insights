@@ -129,3 +129,9 @@ export function isoDate(cursor) {
 function pad(value) {
   return String(value).padStart(2, "0");
 }
+
+/** Start of the page that holds `offset`, or of the last page when the rows run out before it. */
+export function pageStart(offset, total, size) {
+  const page = (at) => Math.max(0, Math.floor(at / size) * size);
+  return Math.min(page(total - 1), page(Number(offset) || 0));
+}

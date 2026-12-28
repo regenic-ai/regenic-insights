@@ -71,6 +71,7 @@ function describe(engine, table, removed) {
       type: field.type,
       result: fieldType(engine.schema, table.id, field.id),
       ...(field.system ? { system: true } : {}),
+      ...(field.helper ? { helper: true } : {}),
       ...(field.options ? { options: field.options } : {}),
       ...(field.link_table ? { link_table: field.link_table } : {}),
       ...(field.format ? { format: field.format } : {}),

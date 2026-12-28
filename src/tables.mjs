@@ -2,7 +2,9 @@ import { randomBytes } from "node:crypto";
 import { existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
 import { dirname } from "node:path";
 import { AGGREGATES, dependencies, LOOKUP_OPERATORS, namesToIds, SYSTEM_IDS, SYSTEM_NAMES } from "./compute.mjs";
-import { CellError, parseFormula } from "./formula.mjs";
+import { CellError, LinkValue, parseFormula } from "./formula.mjs";
+import { markPriceHelpers } from "./prices.mjs";
+import { addRunFields } from "./run-fields.mjs";
 import { BoardError } from "./shared.mjs";
 
 export const STORED_TYPES = ["text", "number", "select", "date", "checkbox", "link"];
@@ -13,6 +15,8 @@ const MAX_FIELDS = 40;
 const MAX_ROWS = 2000;
 const MAX_TEXT = 2000;
 const NUMBER_LIMIT = 1e15;
+/** 1 added the run fields and marked the price lookups as helpers. */
+const DATA_REV = 1;
 
 function newId(prefix) {
   return `${prefix}_${randomBytes(6).toString("hex")}`;
@@ -68,7 +72,8 @@ export function cleanField(input, table, schema) {
   if (!FIELD_TYPES.includes(input.type)) throw new BoardError("字段类型不合法");
   const computed = input.type === "lookup" || input.type === "formula";
   if (table.system && !computed) throw new BoardError("系统表只能添加查找引用和公式，原始数据不能改");
-  const base = { id: existing?.id ?? newId("f"), name, type: input.type };
+  // A helper only feeds other fields, so pickers list it last.
+  const base = { id: existing?.id ?? newId("f"), name, type: input.type, ...(input.helper === true ? { helper: true } : {}) };
   if (table.primary?.id === base.id && computed) throw new BoardError("第一个字段用来标识这一行，不能是公式或查找引用");
   if (input.type === "select") {
     const options = [...new Set((Array.isArray(input.options) ? input.options : []).map((option) => String(option).trim()).filter(Boolean))];
@@ -76,7 +81,9 @@ export function cleanField(input, table, schema) {
     return { ...base, options };
   }
   if (input.type === "link") {
-    if (!schema.has(input.link_table) && existing?.link_table !== input.link_table) throw new BoardError("请选择要关联的表");
+    // A link whose table was deleted can still be renamed.
+    const same = existing?.type === "link" && Boolean(input.link_table) && existing.link_table === input.link_table;
+    if (!schema.has(input.link_table) && !same) throw new BoardError("请选择要关联的表");
     if (table.primary?.id === base.id && !SYSTEM_IDS.includes(input.link_table)) throw new BoardError("第一个字段只能关联系统表");
     return { ...base, link_table: input.link_table };
   }
@@ -161,7 +168,8 @@ function cleanCell(field, value) {
 }
 
 /** What a cell becomes when its field changes type, or null when it has no counterpart. `value` is the old cell, `text` how it was shown. */
-function convertCell(field, value, text, recordOf) {
+function convertCell(field, { value, text, lost }, recordOf) {
+  if (lost) return null;
   const shown = text.trim();
   let next = null;
   if (field.type === "text") next = value === false ? null : text;
@@ -215,7 +223,13 @@ export function openTables(path, { initial = () => null } = {}) {
   };
   if (!data) {
     data = initial() ?? { tables: [], system: {} };
-    commit(() => {});
+  }
+  if (data.rev !== DATA_REV) {
+    commit((next) => {
+      addRunFields(next);
+      markPriceHelpers(next);
+      next.rev = DATA_REV;
+    });
   }
   const tableIn = (next, tableId) => next.tables.find((item) => item.id === tableId);
 
@@ -276,10 +290,11 @@ export function openTables(path, { initial = () => null } = {}) {
       const changed = Boolean(old) && !table.system && (old.type !== input.type || (old.type === "link" && old.link_table !== input.link_table));
       const cells = !changed || !engine ? [] : engine.rows(tableId).map((row) => {
         const value = engine.value(tableId, row, old.id);
-        return { rowId: row.id, value, text: value == null || value === false || value instanceof CellError ? "" : engine.text(value) };
-      }).filter((cell) => cell.text.trim());
+        const lost = [value].flat().some((item) => item instanceof LinkValue && !engine.resolves(item));
+        return { rowId: row.id, value, lost, text: lost || value == null || value === false || value instanceof CellError ? "" : engine.text(value) };
+      }).filter((cell) => cell.lost || cell.text.trim());
       if (changed && input.type === "select" && !(input.options ?? []).some((option) => String(option).trim())) {
-        input = { ...input, options: [...new Set(cells.map((cell) => cell.text.trim()))].filter((text) => text.length <= 60).slice(0, 100) };
+        input = { ...input, options: [...new Set(cells.map((cell) => cell.text.trim()))].filter((text) => text && text.length <= 60).slice(0, 100) };
       }
       const field = cleanField(input, table, schema);
       const isNew = !table.byId.has(field.id);
@@ -290,7 +305,7 @@ export function openTables(path, { initial = () => null } = {}) {
         // Two records with one name leave no way to tell which was meant.
         if (field.type === "link" && cells.length) for (const { id, text } of engine.options(field.link_table, "", Infinity)) records.set(text.trim(), records.has(text.trim()) ? null : id);
         const stored = STORED_TYPES.includes(field.type);
-        const kept = new Map(stored ? cells.map((cell) => [cell.rowId, convertCell(field, cell.value, cell.text, (text) => records.get(text) ?? null)]) : []);
+        const kept = new Map(stored ? cells.map((cell) => [cell.rowId, convertCell(field, cell, (text) => records.get(text) ?? null)]) : []);
         const undo = commitUndoable((next) => {
           const target = tableIn(next, tableId);
           target.fields[target.fields.findIndex((item) => item.id === field.id)] = field;
@@ -390,7 +405,7 @@ function read(path) {
   try {
     const parsed = JSON.parse(readFileSync(path, "utf8"));
     if (!Array.isArray(parsed.tables)) throw new Error("tables");
-    return { tables: parsed.tables, system: parsed.system && typeof parsed.system === "object" ? parsed.system : {}, removed: parsed.removed && typeof parsed.removed === "object" ? parsed.removed : {} };
+    return { ...(Number.isInteger(parsed.rev) ? { rev: parsed.rev } : {}), tables: parsed.tables, system: parsed.system && typeof parsed.system === "object" ? parsed.system : {}, removed: parsed.removed && typeof parsed.removed === "object" ? parsed.removed : {} };
   } catch {
     try {
       renameSync(path, `${path}.damaged-${Date.now()}`);

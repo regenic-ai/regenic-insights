@@ -1,6 +1,6 @@
 import { BOARD_FILTERS, matches } from "./compute.mjs";
 import { CellError, isBlank, LinkValue, toText } from "./formula.mjs";
-import { addGrain, BoardError, bucketStart, enumerateBuckets, isoDate, zonedParts } from "./shared.mjs";
+import { addGrain, BoardError, bucketStart, enumerateBuckets, isoDate, pageStart, zonedParts } from "./shared.mjs";
 import { cleanFormat } from "./tables.mjs";
 
 export const ROLLUPS = ["SUM", "AVERAGE", "MAX", "MIN"];
@@ -22,7 +22,7 @@ const OPERATORS = {
 };
 const MAX_CONDITIONS = 10;
 const MAX_GROUPS = 400;
-const MAX_ROWS = 100;
+const PAGE_ROWS = 50;
 const EMPTY_KEY = "(空)";
 const ERROR_KEY = "(算不出)";
 
@@ -188,8 +188,8 @@ function groupKey(engine, value, grain) {
   return { key: toText(value, engine.timezone), label: toText(value, engine.timezone) };
 }
 
-/** Splits rows by one field, sorts, and keeps `limit` groups. Totals of the rest go to "other" when they can be added up. */
-function split(engine, tableId, group, rows, columns, { limit, range, timeField }) {
+/** Splits rows by one field and sorts. Charts keep `limit` groups, and totals of the rest go to "other" when they can be added up; tables keep all and start from the newest day. */
+function split(engine, tableId, group, rows, columns, { limit = Infinity, range, timeField }) {
   const field = engine.field(tableId, group.field_id);
   const found = new Map();
   let dated = false;
@@ -209,7 +209,7 @@ function split(engine, tableId, group, rows, columns, { limit, range, timeField 
     fillTimeline(found, group.grain ?? "day");
   }
   if (timeline && found.size > MAX_GROUPS) throw new BoardError(`按这个粒度会超过 ${MAX_GROUPS} 个分组，请换更粗的粒度或缩短时间`);
-  const sort = group.sort ?? (timeline ? { type: "group", order: "asc" } : { type: "value", order: "desc" });
+  const sort = group.sort ?? (timeline ? { type: "group", order: limit === Infinity ? "desc" : "asc" } : { type: "value", order: "desc" });
   const sign = sort.order === "asc" ? 1 : -1;
   // Same rule as the built-in measures: a group that has no value at all is not drawn.
   const shown = [...found.values()].filter((item) => timeline || columns.some((column) => measure(engine, tableId, column, item.records).value != null));
@@ -248,34 +248,17 @@ function arrange(engine, component, filter, range) {
   const failed = unusable(engine, table.id, columns, rows);
   if (failed) notes.push(failed);
   const [first, second] = component.group_by ?? [];
-  const context = { range, timeField };
   const base = { table, columns, note: notes.join(" "), rows };
   if (!first) return base;
   const wide = component.presentation === "table";
-  const outer = split(engine, table.id, first, rows, columns, { ...context, limit: wide ? 20 : 8 });
+  const outer = split(engine, table.id, first, rows, columns, { range, timeField, limit: wide ? Infinity : 8 });
   base.groups = outer.items;
   base.groupLabel = engine.field(table.id, first.field_id).name;
   if (!second) return base;
   base.groupLabel += ` / ${engine.field(table.id, second.field_id).name}`;
   if (wide) {
-    const parts = outer.items.map((group) => ({ group, inner: split(engine, table.id, second, group.records, columns, { range, timeField: "", limit: 20 }) }));
-    const lines = parts.flatMap(({ group, inner }) => inner.items
-      .map((item) => ({ key: JSON.stringify([group.key, item.key]), label: `${group.label} / ${item.label}`, records: item.records, day: inner.timeline ? item.key : group.key })));
-    // Rows follow the first group, so a timeline that runs forward leaves the oldest rows at the front. A date in the second group is kept by the day itself.
-    const forward = outer.timeline && (first.sort?.type ?? "group") === "group" && (first.sort?.order ?? "asc") === "asc";
-    const byDay = !outer.timeline && parts.some(({ inner }) => inner.timeline);
-    if (lines.length <= MAX_ROWS) base.groups = lines;
-    else if (forward) base.groups = lines.slice(-MAX_ROWS);
-    else if (byDay) {
-      const rank = (day) => (/^\d{4}-\d{2}/.test(day) ? day : "");
-      base.groups = lines.map((line, index) => ({ line, index }))
-        .sort((left, right) => rank(right.line.day).localeCompare(rank(left.line.day)) || left.index - right.index)
-        .slice(0, MAX_ROWS)
-        .sort((left, right) => left.index - right.index)
-        .map((item) => item.line);
-    } else base.groups = lines.slice(0, MAX_ROWS);
-    base.groups = base.groups.map(({ day, ...line }) => line);
-    if (lines.length > MAX_ROWS) base.note = [base.note, `共 ${lines.length.toLocaleString("zh-CN")} 行，只显示${forward || byDay ? "最近" : "前"} ${MAX_ROWS} 行。`].filter(Boolean).join(" ");
+    base.groups = outer.items.flatMap((group) => split(engine, table.id, second, group.records, columns, { range, timeField: "" }).items
+      .map((item) => ({ key: JSON.stringify([group.key, item.key]), label: `${group.label} / ${item.label}`, records: item.records })));
     return base;
   }
   // Second-level groups are chosen once for the whole chart, so a colour means the same thing in every column.
@@ -290,7 +273,8 @@ function arrange(engine, component, filter, range) {
   return base;
 }
 
-export function queryTableComponent(engine, component, filter, range) {
+/** `offset` picks the page of a table; the other shapes are always drawn whole. */
+export function queryTableComponent(engine, component, filter, range, offset) {
   let view;
   try {
     view = arrange(engine, component, filter, range);
@@ -314,11 +298,17 @@ export function queryTableComponent(engine, component, filter, range) {
   if (component.presentation === "line") {
     return { ...result, series: lines.map((line) => ({ key: line.key, label: line.label, points: groups.map((group) => cell(group.key, group.label, line.at(group))) })) };
   }
-  const drawn = groups.map((group) => ({
+  const paged = component.presentation === "table";
+  const start = paged ? pageStart(offset, groups.length, PAGE_ROWS) : 0;
+  const drawn = (paged ? groups.slice(start, start + PAGE_ROWS) : groups).map((group) => ({
     ...cell(group.key, group.label, measure(engine, table.id, column, group.records)),
     ...(lines.length > 1 || inner ? { series: lines.map((line) => cell(line.key, line.label, line.at(group))) } : {}),
   }));
-  if (component.presentation === "table") return { ...result, rows: drawn };
+  if (paged) {
+    // Bars behind the rows are compared with the whole table, so a page does not change their length.
+    const most = groups.reduce((max, group) => Math.max(max, measure(engine, table.id, column, group.records).value ?? 0), 0);
+    return { ...result, rows: drawn, total: groups.length, offset: start, limit: PAGE_ROWS, most };
+  }
   return { ...result, buckets: drawn, ...(inner && adds(column) ? { stacked: true } : {}) };
 }
 

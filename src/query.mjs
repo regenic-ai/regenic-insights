@@ -12,6 +12,7 @@ import {
   LIST_FROZEN_COLUMNS_REV,
   LIST_ITEM_STATUSES,
   LIST_MEASURE,
+  LIST_RUN_FIELDS,
   LIST_RUN_STATUSES,
   LIST_SORTS,
   LIST_SORTS_DESC,
@@ -20,7 +21,7 @@ import {
   SCALES,
   tableMeasures,
 } from "./catalog.mjs";
-import { addDays, addGrain, BoardError, bucketStart, enumerateBuckets, isoDate, nearestRank, resolveRange, utcFromZoned, zonedParts } from "./shared.mjs";
+import { addDays, addGrain, BoardError, bucketStart, enumerateBuckets, isoDate, nearestRank, pageStart, resolveRange, utcFromZoned, zonedParts } from "./shared.mjs";
 import { createEngine, fieldType } from "./compute.mjs";
 import { CellError, isBlank, order } from "./formula.mjs";
 import { locateTableRows, normalizeTableComponent, queryTableComponent } from "./table-query.mjs";
@@ -46,8 +47,10 @@ export function validateBoard(input, database) {
   if (typeof input.title !== "string" || !input.title.trim()) throw new BoardError("仪表盘缺少标题");
   if (!Array.isArray(input.components) || !Array.isArray(input.layout)) throw new BoardError("仪表盘缺少组件或布局");
   if (input.components.length > 12) throw new BoardError("一个仪表盘最多 12 个组件");
+  const filter = input.filter ?? {};
+  const components = input.components.map((component) => upgradedList(component, filter, database));
   const seen = new Set();
-  for (const component of input.components) validateComponent(component, seen);
+  for (const component of components) validateComponent(component, seen);
   const placed = new Set();
   for (const cell of input.layout) {
     if (!seen.has(cell.component_id)) throw new BoardError("布局指向了不存在的组件");
@@ -66,7 +69,6 @@ export function validateBoard(input, database) {
       if (overlaps(input.layout[left], input.layout[right])) throw new BoardError("组件重叠");
     }
   }
-  const filter = input.filter ?? {};
   const range = filter.range;
   if (!range || (range.kind === "relative" && !["today", "last_7_days", "last_30_days"].includes(range.preset))) {
     if (!(range?.kind === "absolute" && range.from && range.to)) throw new BoardError("筛选时间不合法");
@@ -91,7 +93,7 @@ export function validateBoard(input, database) {
       ...(filter.channel ? { channel: filter.channel } : {}),
       ...(filter.recipe_id ? { recipe_id: filter.recipe_id } : {}),
     },
-    components: input.components.map((component) => normalizeComponent(component, filter, database)),
+    components: components.map(normalizeComponent),
     layout: input.layout.map((cell) => ({
       component_id: cell.component_id,
       x: cell.x,
@@ -184,10 +186,10 @@ export function queryList(database, board, body, now = new Date(), definitions, 
   const valid = validateBoard(board, database);
   const component = valid.components.find((item) => item.id === body.component_id);
   if (!component) throw new BoardError("组件不存在", 404);
-  if (component.presentation !== "list") throw new BoardError("这个组件不是分页列表");
+  if (component.presentation !== "list" && !(component.table && component.presentation === "table")) throw new BoardError("这个组件不分页");
   const range = resolveRange(valid.filter, now);
   const engine = lazyEngine(database, definitions, now, valid.filter, range, engineFor);
-  return listPage(database, component, valid.filter, now, body.offset, columnFilters(body.filters), engine);
+  return queryComponent(database, component, valid.filter, now, body, engine);
 }
 
 function columnFilters(raw) {
@@ -207,8 +209,7 @@ function listPage(database, component, filter, now, offset, filters = {}, engine
   const query = listQuery(component, filter, now, filters, database);
   const total = database.prepare(`SELECT COUNT(*) AS total ${query.from}`).get(...query.params).total;
   const size = component.page_size || LIST_PAGE;
-  const last = Math.max(0, Math.floor((total - 1) / size) * size);
-  const start = Math.min(last, Math.max(0, Math.floor((Number(offset) || 0) / size) * size));
+  const start = pageStart(offset, total, size);
   const sortField = component.sort?.startsWith("field:") ? component.sort.slice(6) : "";
   const picked = sortField && total > 0
     ? sortByField(database.prepare(`SELECT c.thread_id AS id ${query.from} ORDER BY ${query.order}`).all(...query.params, ...query.orderParams).map((row) => row.id), sortField, sortDirection(component), engine).slice(start, start + size)
@@ -216,13 +217,12 @@ function listPage(database, component, filter, now, offset, filters = {}, engine
   const rows = total === 0 ? [] : database.prepare(`
     SELECT c.thread_id, c.display_name, c.source, c.last_activity_at, c.is_unreplied, c.attributes_json,
            i.status AS item_status,
-           r.id AS run_id, r.status AS run_status, r.created_at AS run_at, r.result_summary,
-           ${query.select}
+           r.id AS run_id, r.status AS run_status, r.created_at AS run_at, r.result_summary
     ${query.from}
     ${picked ? `AND c.thread_id IN (${picked.map(() => "?").join(", ")})` : ""}
     ORDER BY ${query.order}
     LIMIT ? OFFSET ?
-  `).all(...query.selectParams, ...query.params, ...(picked ?? []), ...query.orderParams, size, picked ? 0 : start);
+  `).all(...query.params, ...(picked ?? []), ...query.orderParams, size, picked ? 0 : start);
   if (picked) {
     const place = new Map(picked.map((id, index) => [id, index]));
     rows.sort((left, right) => place.get(left.thread_id) - place.get(right.thread_id));
@@ -334,24 +334,6 @@ function listSource(component, filter) {
   return component.source || filter.channel || "";
 }
 
-/** Runs of this conversation whose created_at falls in the board range, and the board recipe when one is set. */
-function listRunScope(filter, range) {
-  const recipe = filter.recipe_id ? "AND wr.recipe_id = ?" : "";
-  const from = `
-    FROM work_runs wr
-    JOIN work_items wi ON wi.id = wr.work_item_id
-    WHERE wi.thread_id = c.thread_id
-      AND wr.created_at >= ? AND wr.created_at < ?
-      ${recipe}
-  `;
-  const one = () => filter.recipe_id ? [range.from, range.to, filter.recipe_id] : [range.from, range.to];
-  return {
-    count: (status) => `(SELECT COUNT(*) ${from}${status ? ` AND wr.status = '${status}'` : ""})`,
-    token: (column) => `(SELECT SUM(wr.${column}) ${from})`,
-    params: (times) => Array.from({ length: times }, one).flat(),
-  };
-}
-
 /**
  * Each conversation joins its latest work item (inside the board's recipe when one is set)
  * and that item's latest run. Indexed lookups keep this per row, so the page never loads
@@ -398,18 +380,7 @@ function listQuery(component, filter, now, filters, database) {
   if (source) {
     applyAttributeFilters(where, params, expandEnumChoices(database, source, component.attribute_filters), range.timezone, now);
   }
-  const scoped = listRunScope(filter, range);
   return {
-    select: `
-           ${scoped.count()} AS run_count,
-           ${scoped.count("completed")} AS completed_count,
-           ${scoped.count("failed")} AS failed_count,
-           ${scoped.token("uncached_input_tokens")} AS uncached_input_tokens,
-           ${scoped.token("cache_read_tokens")} AS cache_read_tokens,
-           ${scoped.token("cache_write_tokens")} AS cache_write_tokens,
-           ${scoped.token("output_tokens")} AS output_tokens
-    `,
-    selectParams: scoped.params(7),
     from: `
       FROM conversations c
       LEFT JOIN work_items i ON i.id = (
@@ -427,7 +398,7 @@ function listQuery(component, filter, now, filters, database) {
       WHERE ${where.join(" AND ") || "1 = 1"}
     `,
     params,
-    ...listOrder(database, source, component, filter, now),
+    ...listOrder(database, source, component),
   };
 }
 
@@ -438,7 +409,7 @@ export function sortDirection(component) {
 }
 
 /** Rows without a value sort last in either direction; ties fall back to newest activity. */
-function listOrder(database, source, component, filter, now) {
+function listOrder(database, source, component) {
   const sort = component.sort || "last_activity";
   const dir = sortDirection(component) === "asc" ? "ASC" : "DESC";
   const byActivity = "c.last_activity_at DESC, c.thread_id";
@@ -450,11 +421,6 @@ function listOrder(database, source, component, filter, now) {
   if (sort === "title") return done(last("lower(COALESCE(NULLIF(c.display_name, ''), c.thread_id))"));
   if (sort === "source") return done(last("c.source"));
   if (sort === "item_status") return done(`${rank("i.status", LIST_ITEM_STATUSES)} ${dir}, ${byActivity}`);
-  if (["run_count", "completed_count", "failed_count"].includes(sort)) return done(last(sort));
-  if (["uncached_input_tokens", "cache_read_tokens", "cache_write_tokens", "output_tokens"].includes(sort)) {
-    const scoped = listRunScope(filter, resolveRange(filter, now));
-    return done(last(scoped.token(sort)), scoped.params(2));
-  }
   const key = sort.startsWith("attr:") ? sort.slice(5) : "";
   if (!source || !ATTRIBUTE_KEY.test(key)) return done(byActivity);
   const value = `json_extract(c.attributes_json, '$.${key}')`;
@@ -514,21 +480,20 @@ function listRow(row) {
     run_at: row.run_at ?? null,
     attributes: attributesOf(row.attributes_json),
     result_summary: row.result_summary ?? null,
-    run_count: row.run_count ?? 0,
-    completed_count: row.completed_count ?? 0,
-    failed_count: row.failed_count ?? 0,
-    uncached_input_tokens: row.uncached_input_tokens ?? null,
-    cache_read_tokens: row.cache_read_tokens ?? null,
-    cache_write_tokens: row.cache_write_tokens ?? null,
-    output_tokens: row.output_tokens ?? null,
   };
 }
 
 function queryComponent(database, component, filter, now, listView, engine) {
-  if (component.table) return queryTableComponent(engine(), component, filter, resolveRange(filter, now));
+  const view = listView && typeof listView === "object" ? listView : {};
+  if (component.table) return queryTableComponent(engine(), component, filter, resolveRange(filter, now), view.offset);
   if (component.presentation === "list") {
-    const view = listView && typeof listView === "object" ? listView : {};
-    return listPage(database, component, filter, now, view.offset, columnFilters(view.filters), engine);
+    try {
+      return listPage(database, component, filter, now, view.offset, columnFilters(view.filters), engine);
+    } catch (error) {
+      // One field that asks for too much must not take the rest of the board down.
+      if (error instanceof BoardError) return { presentation: "list", style: "empty", error: error.message };
+      throw error;
+    }
   }
   const selected = selectCohort(database, component, filter, now);
   const note = selected.notes.join(" ");
@@ -1142,15 +1107,37 @@ function checkColumnWidths(value) {
   }
 }
 
-/** Old saved whitelists never had a chance to include the new run columns, so fill them in once. */
+const asField = (key) => (LIST_RUN_FIELDS.includes(key) ? `field:${key}` : key);
+
+/**
+ * Brings a saved list to the current columns, once. Whitelists from before the run counts get those added, and everything
+ * about runs moves from the base columns to the fields of the conversations table that carry the same names.
+ */
 export function migrateListBaseColumns(component) {
-  if (component?.presentation !== "list" || !Array.isArray(component.base_columns)) return false;
-  if (component.base_columns_rev === LIST_BASE_COLUMNS_REV) return false;
-  const shown = new Set(component.base_columns);
-  for (const key of LIST_BASE_COLUMNS_ADDED) shown.add(key);
-  component.base_columns = LIST_BASE_COLUMNS.filter((key) => shown.has(key));
+  if (component?.presentation !== "list" || component.table != null || component.base_columns_rev === LIST_BASE_COLUMNS_REV) return false;
+  const saved = Array.isArray(component.base_columns) ? new Set(component.base_columns) : null;
+  if (saved) {
+    if (component.base_columns_rev !== 2) for (const key of LIST_BASE_COLUMNS_ADDED) saved.add(key);
+    component.base_columns = [...saved].filter((key) => !LIST_RUN_FIELDS.includes(key));
+  }
+  // A list could be sorted by a column it did not show; a field has to be shown for that.
+  const shown = LIST_RUN_FIELDS.filter((id) => !saved || saved.has(id) || component.sort === id);
+  if (component.table_fields == null || Array.isArray(component.table_fields)) component.table_fields = [...new Set([...shown, ...(component.table_fields ?? [])])];
+  if (component.sort) component.sort = asField(component.sort);
+  if (component.column_widths && typeof component.column_widths === "object" && !Array.isArray(component.column_widths)) {
+    component.column_widths = Object.fromEntries(Object.entries(component.column_widths).map(([key, width]) => [asField(key), width]));
+  }
   component.base_columns_rev = LIST_BASE_COLUMNS_REV;
   return true;
+}
+
+/** Whoever sends a board may still have it in an older form. The input itself stays as it is. */
+function upgradedList(component, filter, database) {
+  if (component?.presentation !== "list" || component.table != null) return component;
+  const next = structuredClone(component);
+  migrateListBaseColumns(next);
+  if (Number.isInteger(next.frozen_columns) && next.frozen_columns <= LIST_FROZEN_MAX) migrateListFrozenColumns(next, filter, database);
+  return next;
 }
 
 function listColumnIds(baseOrder, shownBase, columns, hideSource) {
@@ -1181,12 +1168,11 @@ export function migrateListFrozenColumns(component, filter = {}, database) {
   if (component.frozen_columns_rev === LIST_FROZEN_COLUMNS_REV) return false;
   const hideSource = Boolean(component.source || filter.channel);
   const columns = shownAttributeColumns(component, filter, database);
-  const oldShown = Array.isArray(component.base_columns)
-    ? LIST_BASE_COLUMNS_BEFORE_RUN_COUNTS.filter((key) => component.base_columns.includes(key))
-    : LIST_BASE_COLUMNS_BEFORE_RUN_COUNTS;
-  const newShown = Array.isArray(component.base_columns) ? component.base_columns : LIST_BASE_COLUMNS;
-  const oldIds = listColumnIds(LIST_BASE_COLUMNS_BEFORE_RUN_COUNTS, oldShown, columns, hideSource);
-  const newIds = listColumnIds(LIST_BASE_COLUMNS, newShown, columns, hideSource);
+  const fields = (component.table_fields ?? []).map((id) => `field:${id}`);
+  const shown = [...(component.base_columns ?? LIST_BASE_COLUMNS), ...fields];
+  const oldIds = listColumnIds(LIST_BASE_COLUMNS_BEFORE_RUN_COUNTS.map(asField), shown, columns, hideSource);
+  const tail = LIST_BASE_COLUMNS.indexOf("last_activity");
+  const newIds = listColumnIds([...LIST_BASE_COLUMNS.slice(0, tail), ...fields, ...LIST_BASE_COLUMNS.slice(tail)], shown, columns, hideSource);
   const kept = oldIds.slice(0, component.frozen_columns);
   let next = 0;
   for (const id of kept) {
@@ -1199,27 +1185,17 @@ export function migrateListFrozenColumns(component, filter = {}, database) {
   return true;
 }
 
-function keptFrozenColumns(component, filter, database) {
+function keptFrozenColumns(component) {
   if (!(component.frozen_columns > 0)) return {};
-  const next = {
-    ...component,
-    ...(Array.isArray(component.base_columns) ? { base_columns: [...component.base_columns] } : {}),
-  };
-  migrateListBaseColumns(next);
-  migrateListFrozenColumns(next, filter, database);
-  if (!(next.frozen_columns > 0)) return {};
   return {
-    frozen_columns: next.frozen_columns,
-    ...(next.frozen_columns_rev === LIST_FROZEN_COLUMNS_REV ? { frozen_columns_rev: LIST_FROZEN_COLUMNS_REV } : {}),
+    frozen_columns: component.frozen_columns,
+    ...(component.frozen_columns_rev === LIST_FROZEN_COLUMNS_REV ? { frozen_columns_rev: LIST_FROZEN_COLUMNS_REV } : {}),
   };
 }
 
 function keptBaseColumns(component) {
-  if (!Array.isArray(component.base_columns)) return {};
-  const next = { ...component, base_columns: [...component.base_columns] };
-  migrateListBaseColumns(next);
   return {
-    base_columns: LIST_BASE_COLUMNS.filter((key) => next.base_columns.includes(key)),
+    ...(Array.isArray(component.base_columns) ? { base_columns: LIST_BASE_COLUMNS.filter((key) => component.base_columns.includes(key)) } : {}),
     base_columns_rev: LIST_BASE_COLUMNS_REV,
   };
 }
@@ -1369,7 +1345,7 @@ function applyAttributeFilters(where, params, filters, timezone = "UTC", now = n
   }
 }
 
-function normalizeComponent(component, filter = {}, database) {
+function normalizeComponent(component) {
   if (component.table != null) return normalizeTableComponent(component);
   return {
     id: component.id,
@@ -1395,7 +1371,7 @@ function normalizeComponent(component, filter = {}, database) {
           ...(component.table_fields?.length ? { table_fields: component.table_fields } : {}),
           ...keptAttributeFilters(component),
           ...keptColumnWidths(component),
-          ...keptFrozenColumns(component, filter, database),
+          ...keptFrozenColumns(component),
         }
       : {}),
   };

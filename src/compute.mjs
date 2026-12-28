@@ -1,7 +1,7 @@
 import { CellError, dateText, equals, formulaRefs, formulaType, isBlank, LinkValue, matchKeys, midnight, order, parseFormula, rewriteRefs, runFormula, scalar, toDate, toText } from "./formula.mjs";
 import { BoardError } from "./shared.mjs";
 
-const RUN_STATUS = { running: "运行中", waiting_human: "等人工", completed: "成功", failed: "失败", cancelled: "已取消" };
+export const RUN_STATUS = { running: "运行中", waiting_human: "等人工", completed: "成功", failed: "失败", cancelled: "已取消" };
 const ITEM_STATUS = { open: "待处理", running: "进行中", waiting_human: "等人工", done: "已完成", failed: "失败", skipped: "已跳过" };
 const TRIGGERS = { push: "推送", pull: "定时", manual: "手动" };
 const DIRECTIONS = { inbound: "入站", outbound: "出站" };
@@ -342,9 +342,15 @@ export function createEngine(database, data, { now = new Date(), timezone = "UTC
       const field = schema.get(tableId)?.byId.get(fieldId);
       if (!field) return missing(tableId, fieldId);
       row.memo.set(fieldId, COMPUTING);
-      const value = compute(tableId, row, field);
-      row.memo.set(fieldId, value);
-      return value;
+      try {
+        const value = compute(tableId, row, field);
+        row.memo.set(fieldId, value);
+        return value;
+      } catch (error) {
+        // The engine is reused, and a cell left as "computing" would later be mistaken for a loop.
+        row.memo.delete(fieldId);
+        throw error;
+      }
     },
     /** Drops what was worked out for an unsaved field. */
     forget(tableId, fieldId) {
@@ -353,6 +359,8 @@ export function createEngine(database, data, { now = new Date(), timezone = "UTC
     },
     text: (value) => (value instanceof CellError ? "#算不出" : toText(value, timezone)),
     linkText,
+    /** Whether a link still leads to a record. One that does not is shown as an explanation, which is not its content. */
+    resolves: (link) => schema.has(link.table) && (schema.get(link.table).primary.type === "id" || engine.row(link.table, link.id) !== undefined),
     /** Names of the records a link may point to, for pickers. */
     options(tableId, search = "", limit = 50) {
       const wanted = search.trim().toLowerCase();

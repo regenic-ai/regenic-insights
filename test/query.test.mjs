@@ -6,9 +6,15 @@ import { test } from "node:test";
 import { builtinBoards, openBoards } from "../src/boards.mjs";
 import { attributeFields, attributeValues, BoardError, nearestRank, queryBoard, queryDetail, queryList, recipeOptions, recipeSummary, resolveRange, validateBoard } from "../src/query.mjs";
 import { pageHtml } from "../src/page.mjs";
+import { addRunFields } from "../src/run-fields.mjs";
 import { openStore } from "../src/store.mjs";
 
 const now = new Date("2026-12-03T12:00:00.000Z");
+
+/** The definitions everyone starts with. */
+const definitions = { tables: [], system: {} };
+addRunFields(definitions);
+const total = (row, id) => row.cells[id]?.number ?? null;
 
 test("failure rate excludes running runs and daily bars stay dense", () => {
   const { store, root } = tempStore();
@@ -151,18 +157,37 @@ test("saved list columns pick up the new run counts once", () => {
       },
     }));
     const first = openBoards(path).get("orders").components[0];
-    assert.deepEqual(first.base_columns, ["run_count", "completed_count", "failed_count", "last_activity", "result"]);
-    assert.equal(first.base_columns_rev, 2);
+    assert.deepEqual(first.base_columns, ["last_activity", "result"]);
+    assert.deepEqual(first.table_fields, ["run_count", "completed_count", "failed_count"]);
+    assert.equal(first.base_columns_rev, 3);
     const stored = JSON.parse(readFileSync(path, "utf8")).boards.orders.components[0];
     assert.deepEqual(stored.base_columns, first.base_columns);
-    stored.base_columns = ["last_activity", "result"];
-    stored.base_columns_rev = 2;
+    stored.table_fields = [];
     writeFileSync(path, JSON.stringify({ boards: { orders: { ...openBoards(path).get("orders"), components: [stored] } } }));
     const again = openBoards(path).get("orders").components[0];
     assert.deepEqual(again.base_columns, ["last_activity", "result"]);
+    assert.deepEqual(again.table_fields, []);
   } finally {
     rmSync(root, { recursive: true, force: true });
   }
+});
+
+test("lists saved with fixed run columns show the same things as fields", () => {
+  const list = (component) => validateBoard({
+    id: "b", title: "板", filter: { range: { kind: "relative", preset: "last_7_days" }, timezone: "UTC" },
+    components: [{ id: "list", dataset: "conversations", measure: "orchestration", presentation: "list", ...component }],
+    layout: [{ component_id: "list", x: 0, y: 0, w: 12, h: 8 }],
+  }).components[0];
+  const all = list({ sort: "failed_count", column_widths: { run_count: 99, title: 300 }, table_fields: ["f_mine"] });
+  assert.equal(all.sort, "field:failed_count");
+  assert.equal(all.sort_dir, undefined);
+  assert.deepEqual(all.column_widths, { "field:run_count": 99, title: 300 });
+  assert.deepEqual([all.table_fields.length, all.table_fields[0], all.table_fields.at(-1)], [8, "run_count", "f_mine"]);
+  assert.deepEqual(list(all), all);
+  // Sorting by a column that was hidden still works, because the column is shown now.
+  const hidden = list({ sort: "output_tokens", sort_dir: "asc", base_columns: ["last_activity"], base_columns_rev: 2 });
+  assert.deepEqual([hidden.sort, hidden.sort_dir, hidden.table_fields, hidden.base_columns], ["field:output_tokens", "asc", ["output_tokens"], ["last_activity"]]);
+  for (const board of Object.values(builtinBoards())) assert.deepEqual(validateBoard(board).components.map((item) => item.table_fields), board.components.map((item) => item.table_fields));
 });
 
 test("saved frozen columns stay on the same list columns after the order change", () => {
@@ -348,7 +373,7 @@ test("list token sorts follow the period totals shown in the cells", () => {
       }],
       layout: [{ component_id: "list", x: 0, y: 0, w: 12, h: 8 }],
     });
-    const names = (sortDir) => queryList(store.database, board(sortDir), { component_id: "list" }, now).rows.map((row) => row.label);
+    const names = (sortDir) => queryList(store.database, board(sortDir), { component_id: "list" }, now, definitions).rows.map((row) => row.label);
     assert.deepEqual(names(), ["A", "B", "C"]);
     assert.deepEqual(names("asc"), ["B", "A", "C"]);
   } finally {
@@ -665,19 +690,19 @@ test("order attributes and reported run usage stay empty until present", () => {
         { component_id: "out", x: 8, y: 4, w: 4, h: 2 },
       ],
     };
-    const result = queryBoard(store.database, board, now);
+    const result = queryBoard(store.database, board, now, definitions);
     const row = component(result, "list").rows[0];
     assert.equal(row.attributes.delivery_status, "待发布");
     assert.equal(row.attributes.creator_name, "Ada");
     assert.equal(row.attributes.selected_on, "2026-11-02");
     assert.equal(row.result_summary, "已回复达人");
-    assert.equal(row.run_count, 2);
-    assert.equal(row.completed_count, 2);
-    assert.equal(row.failed_count, 0);
-    assert.equal(row.uncached_input_tokens, 100);
-    assert.equal(row.cache_read_tokens, 40);
-    assert.equal(row.cache_write_tokens, 0);
-    assert.equal(row.output_tokens, 10);
+    assert.equal(total(row, "run_count"), 2);
+    assert.equal(total(row, "completed_count"), 2);
+    assert.equal(total(row, "failed_count"), 0);
+    assert.equal(total(row, "uncached_input_tokens"), 100);
+    assert.equal(total(row, "cache_read_tokens"), 40);
+    assert.equal(total(row, "cache_write_tokens"), 0);
+    assert.equal(total(row, "output_tokens"), 10);
     assert.deepEqual(component(result, "list").fields.map((field) => field.key), [
       "collection_status", "creator_name", "creator_url", "delivery_status", "selected_on",
     ]);
@@ -696,12 +721,14 @@ test("order attributes and reported run usage stay empty until present", () => {
       ...board,
       components: [{ ...board.components[0], base_columns: ["last_activity", "output_tokens"] }, ...board.components.slice(1)],
     });
-    assert.deepEqual(trimmed.components[0].base_columns, ["run_count", "completed_count", "failed_count", "output_tokens", "last_activity"]);
-    assert.equal(trimmed.components[0].base_columns_rev, 2);
+    assert.deepEqual(trimmed.components[0].base_columns, ["last_activity"]);
+    assert.deepEqual(trimmed.components[0].table_fields, ["run_count", "completed_count", "failed_count", "output_tokens"]);
+    assert.equal(trimmed.components[0].base_columns_rev, 3);
+    assert.deepEqual(validateBoard(trimmed), trimmed);
     assert.deepEqual(validateBoard({
       ...board,
       components: [{ ...board.components[0], base_columns: [] }, ...board.components.slice(1)],
-    }).components[0].base_columns, ["run_count", "completed_count", "failed_count"]);
+    }).components[0].table_fields, ["run_count", "completed_count", "failed_count"]);
     assert.deepEqual(validateBoard({
       ...board,
       components: [{
@@ -709,7 +736,7 @@ test("order attributes and reported run usage stay empty until present", () => {
         base_columns: ["output_tokens", "last_activity"],
         base_columns_rev: 2,
       }, ...board.components.slice(1)],
-    }).components[0].base_columns, ["output_tokens", "last_activity"]);
+    }).components[0].table_fields, ["output_tokens"]);
     assert.throws(() => validateBoard({
       ...board,
       components: [{ ...board.components[0], base_columns: ["prompt"] }, ...board.components.slice(1)],
@@ -810,37 +837,37 @@ test("success count and list totals follow the selected time and recipe", () => 
         { component_id: "list", x: 0, y: 2, w: 12, h: 4 },
       ],
     };
-    const week = queryBoard(store.database, board, now);
+    const week = queryBoard(store.database, board, now, definitions);
     assert.equal(component(week, "ok").value, 1);
     assert.equal(component(week, "bad").value, 1);
     const weekRow = component(week, "list").rows[0];
-    assert.equal(weekRow.run_count, 2);
-    assert.equal(weekRow.completed_count, 1);
-    assert.equal(weekRow.failed_count, 1);
-    assert.equal(weekRow.uncached_input_tokens, 100);
-    assert.equal(weekRow.output_tokens, 10);
+    assert.equal(total(weekRow, "run_count"), 2);
+    assert.equal(total(weekRow, "completed_count"), 1);
+    assert.equal(total(weekRow, "failed_count"), 1);
+    assert.equal(total(weekRow, "uncached_input_tokens"), 100);
+    assert.equal(total(weekRow, "output_tokens"), 10);
     assert.equal(weekRow.result_summary, "今天失败");
     const today = queryBoard(store.database, {
       ...board,
       filter: { range: { kind: "relative", preset: "today" }, timezone: "UTC" },
-    }, now);
+    }, now, definitions);
     assert.equal(component(today, "ok").value, 0);
     assert.equal(component(today, "bad").value, 0);
     const todayRow = component(today, "list").rows[0];
-    assert.equal(todayRow.run_count, 0);
-    assert.equal(todayRow.completed_count, 0);
-    assert.equal(todayRow.failed_count, 0);
-    assert.equal(todayRow.uncached_input_tokens, null);
+    assert.equal(total(todayRow, "run_count"), 0);
+    assert.equal(total(todayRow, "completed_count"), 0);
+    assert.equal(total(todayRow, "failed_count"), 0);
+    assert.equal(total(todayRow, "uncached_input_tokens"), null);
     assert.equal(todayRow.result_summary, "今天失败");
     const recipe = queryBoard(store.database, {
       ...board,
       filter: { ...board.filter, recipe_id: "recipe-1" },
-    }, now);
+    }, now, definitions);
     const recipeRow = component(recipe, "list").rows[0];
-    assert.equal(recipeRow.run_count, 1);
-    assert.equal(recipeRow.completed_count, 1);
-    assert.equal(recipeRow.failed_count, 0);
-    assert.equal(recipeRow.uncached_input_tokens, 30);
+    assert.equal(total(recipeRow, "run_count"), 1);
+    assert.equal(total(recipeRow, "completed_count"), 1);
+    assert.equal(total(recipeRow, "failed_count"), 0);
+    assert.equal(total(recipeRow, "uncached_input_tokens"), 30);
     assert.equal(recipeRow.result_summary, "昨天成功");
     const pie = validateBoard({
       ...board,

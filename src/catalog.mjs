@@ -15,35 +15,23 @@ export const DIMENSIONS = {
 export const LIST_MEASURE = "orchestration";
 /** A list row is one record of this table, so its fields can be shown as columns. */
 export const LIST_TABLE = "conversations";
-export const LIST_FIELDS_MAX = 8;
-/** Base columns a list may sort by. A shown field sorts as `attr:<key>`. */
+export const LIST_FIELDS_MAX = 20;
+/** Fields every conversations table starts with, see run-fields.mjs. They used to be base columns under the same names. */
+export const LIST_RUN_FIELDS = ["run_count", "completed_count", "failed_count", "uncached_input_tokens", "cache_read_tokens", "cache_write_tokens", "output_tokens"];
+/** Base columns a list may sort by. A shown field sorts as `attr:<key>` or `field:<id>`. */
 export const LIST_SORTS = [
   "last_activity",
   "last_run",
   "title",
   "source",
   "item_status",
-  "run_count",
-  "completed_count",
-  "failed_count",
-  "uncached_input_tokens",
-  "cache_read_tokens",
-  "cache_write_tokens",
-  "output_tokens",
 ];
-/** Newest and largest first; names, statuses and fields start from the top of the alphabet or lifecycle. */
-export const LIST_SORTS_DESC = ["last_activity", "last_run", "run_count", "completed_count", "failed_count", "uncached_input_tokens", "cache_read_tokens", "cache_write_tokens", "output_tokens"];
+/** Newest first; names, statuses and attributes start from the top of the alphabet or lifecycle. */
+export const LIST_SORTS_DESC = ["last_activity", "last_run"];
 export const LIST_BASE_COLUMNS = [
   "source",
   "item_status",
   "run",
-  "run_count",
-  "completed_count",
-  "failed_count",
-  "uncached_input_tokens",
-  "cache_read_tokens",
-  "cache_write_tokens",
-  "output_tokens",
   "last_activity",
   "result",
 ];
@@ -61,7 +49,8 @@ export const LIST_BASE_COLUMNS_BEFORE_RUN_COUNTS = [
 ];
 /** Columns added after lists could already save a column whitelist. */
 export const LIST_BASE_COLUMNS_ADDED = ["run_count", "completed_count", "failed_count"];
-export const LIST_BASE_COLUMNS_REV = 2;
+/** 2 added the run counts, 3 turned everything about runs into fields. */
+export const LIST_BASE_COLUMNS_REV = 3;
 export const LIST_FROZEN_COLUMNS_REV = 2;
 /** Calendar windows in the board's time zone; weeks start on Monday, "this" windows cover the whole week or month. */
 export const ATTRIBUTE_WITHIN = ["today", "yesterday", "this_week", "last_7_days", "this_month", "last_month", "last_30_days"];

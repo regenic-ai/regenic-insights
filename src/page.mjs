@@ -268,6 +268,9 @@ export function pageHtml() {
   .toggle { display: flex; align-items: center; gap: 10px; cursor: pointer; color: var(--ink); font-weight: 400 !important; }
   .toggle input { width: 16px; height: 16px; accent-color: var(--accent); }
   .toggle + .toggle { margin-top: 10px; }
+  .tucked { margin-top: 10px; }
+  .tucked summary { color: var(--muted); font-size: 12px; cursor: pointer; }
+  .tucked .toggle { margin-top: 10px; }
   .hint { margin-left: 8px; color: var(--muted); font-weight: 400; }
   .checks { display: flex; flex-direction: column; gap: 8px; }
   .checks .empty { color: var(--muted); font-size: 12px; font-weight: 400; }
@@ -479,7 +482,9 @@ const ICON = {
 const TYPES = [["number", "指标卡"], ["bar", "柱状图"], ["line", "折线图"], ["pie", "饼图"], ["table", "表格"], ["list", "分页列表"]];
 const LIST_MEASURE = "orchestration";
 const LIST_TABLE = "conversations";
-const LIST_FIELDS_MAX = 8;
+const LIST_FIELDS_MAX = 20;
+const LIST_RUN_FIELDS = ["run_count", "completed_count", "failed_count", "uncached_input_tokens", "cache_read_tokens", "cache_write_tokens", "output_tokens"];
+const LIST_COLUMNS_REV = 3;
 const ITEM_STATUS = { open: ["待处理", ""], running: ["进行中", "run"], waiting_human: ["等人工", "wait"], done: ["已完成", "ok"], failed: ["失败", "bad"], skipped: ["已跳过", ""] };
 const RUN_STATUS = { running: ["运行中", "run"], waiting_human: ["等人工", "wait"], completed: ["成功", "ok"], failed: ["失败", "bad"], cancelled: ["已取消", ""] };
 let SOURCE_NAMES = {};
@@ -667,7 +672,7 @@ function listKey(componentId) {
 function resetListPages() {
   if (!current) return;
   current.components.forEach(function (component) {
-    if (component.presentation === "list") listOffsets[listKey(component.id)] = 0;
+    if (isPaged(component)) listOffsets[listKey(component.id)] = 0;
   });
 }
 function listHeading(component) {
@@ -1025,11 +1030,13 @@ async function query() {
   render(result, tickets);
 }
 
+/** Lists and tables that read a data table come one page at a time. */
+function isPaged(component) { return component.presentation === "list" || (component.presentation === "table" && Boolean(component.table)); }
 function listViews() {
   const views = {};
   if (!current) return views;
   current.components.forEach(function (component) {
-    if (component.presentation !== "list") return;
+    if (!isPaged(component)) return;
     const key = listKey(component.id);
     const offset = listOffsets[key] || 0;
     const title = listKeywords[key] || "";
@@ -1055,20 +1062,20 @@ function render(result, tickets) {
     if (!saved) return;
     const component = viewed(saved);
     const key = listKey(component.id);
-    const moved = component.presentation === "list" && (listTickets[key] || 0) !== (started[component.id] || 0);
+    const moved = isPaged(component) && (listTickets[key] || 0) !== (started[component.id] || 0);
     const data = moved ? { loading: true } : (byId[component.id] || {});
     const card = document.createElement("article");
     card.className = "widget";
     place(card, cell);
     card.innerHTML = cardHtml(component, data, true);
     bindChart(card, component);
+    if (isPaged(component)) bindPager(card, component);
     if (component.presentation === "list") {
-      bindPager(card, component);
       bindSearch(card, component);
       bindAttributeFilters(card, component);
       paintViewState(card, component);
-      if (moved) loadPage(card, component, listOffsets[key] || 0);
     }
+    if (moved) loadPage(card, component, listOffsets[key] || 0);
     bindMove(card, cell);
     card.querySelector("[data-act=edit]").onclick = function () { openDrawer(component); };
     card.querySelector("[data-act=remove]").onclick = function () { removeComponent(component); };
@@ -1112,7 +1119,7 @@ function chartHtml(component, data) {
     return '<button type="button" class="metric-btn" data-key="all"><span class="metric' + (muted ? " muted" : "") + '">' + esc(fmt(component.measure, value, data.style, data.unit)) + '</span><span class="caption">' + esc(caption) + "</span></button>";
   }
   if (component.presentation === "pie") return donutHtml(component, data.buckets || []);
-  if (component.presentation === "table") return tableHtml(component, data.rows || []);
+  if (component.presentation === "table") return tableHtml(component, data);
   if (component.presentation === "list") return listHtml(component, data);
   if (data.series) return lineHtml(component, data.series);
   if (data.buckets) return barsHtml(component, data.buckets);
@@ -1277,10 +1284,12 @@ function donutHtml(component, buckets) {
 function textWidth(text) {
   return Array.from(String(text)).reduce(function (sum, char) { return sum + (char.charCodeAt(0) > 255 ? 13 : 8.5); }, 0);
 }
-function tableHtml(component, rows) {
+function tableHtml(component, data) {
+  const rows = data.rows || [];
   if (!rows.length) return blank(component.measure === "unreplied_count" ? "现在没有未回复的会话" : "这段时间没有数据");
   const measures = [component.measure].concat(component.measures || []);
-  const max = Math.max.apply(null, [0].concat(rows.map(function (row) { return row.value || 0; })));
+  const max = data.most == null ? Math.max.apply(null, [0].concat(rows.map(function (row) { return row.value || 0; }))) : data.most;
+  const offset = data.offset || 0;
   const showFill = !component.list_records && max > 0;
   const widths = measures.map(function (measure) {
     return Math.ceil(Math.max.apply(null, [72, textWidth(labelOf(measure))].concat(rows.map(function (row) {
@@ -1288,7 +1297,7 @@ function tableHtml(component, rows) {
       return textWidth(fmt(measure, item.value, item.value == null ? "empty" : "value", item.unit));
     }))));
   });
-  const cols = "22px minmax(0, 1fr) " + widths.map(function (width) { return width + "px"; }).join(" ");
+  const cols = (offset + rows.length > 999 ? "34px" : "22px") + " minmax(0, 1fr) " + widths.map(function (width) { return width + "px"; }).join(" ");
   const least = "min-width:" + widths.reduce(function (sum, width) { return sum + width + 10; }, measures.length > 4 ? 218 : 128) + "px";
   const heads = measures.map(function (measure) { return '<span class="val">' + esc(labelOf(measure)) + "</span>"; }).join("");
   return '<div class="table"><div class="thead" style="grid-template-columns:' + cols + ";" + least + '"><span>#</span><span>' + esc(component.table ? component.group_label : component.list_records ? "记录" : dimLabel(component.dataset, component.split)) + "</span>" + heads + '</div><div class="tbody" style="' + least + '">' +
@@ -1303,15 +1312,20 @@ function tableHtml(component, rows) {
           '" data-thread="' + esc(row.thread_id || "") + '">' +
           esc(fmt(measure, value, value == null ? "empty" : style, item.unit)) + "</button>";
       }).join("");
-      return '<div class="trow" style="grid-template-columns:' + cols + '"><span class="rank">' + (index + 1) +
+      return '<div class="trow" style="grid-template-columns:' + cols + '"><span class="rank">' + (offset + index + 1) +
         '</span><button type="button" class="lbl" data-key="' + esc(row.key) + '" data-target="' + esc(row.target || "") +
         '" data-id="' + esc(row.record_id || "") + '" data-thread="' + esc(row.thread_id || "") + '">' + esc(row.label) +
         "</button>" + cells + fill + "</div>";
-    }).join("") + "</div></div>";
+    }).join("") + "</div>" + (data.total > data.limit ? pagerHtml(data, "行", "") : "") + "</div>";
 }
-
-function countText(value) {
-  return Number.isInteger(value) ? Number(value).toLocaleString("zh-CN") : "";
+function pagerHtml(data, unit, sizes) {
+  const offset = data.offset || 0;
+  const pages = Math.max(1, Math.ceil(data.total / data.limit));
+  return '<div class="pager"><span class="num"><b>' + (offset + 1) + "–" + Math.min(offset + data.limit, data.total) + "</b> · 共 " + data.total.toLocaleString("zh-CN") + " " + unit + "</span>" +
+    '<div class="grow"></div>' + sizes +
+    '<span class="num">' + (Math.floor(offset / data.limit) + 1) + " / " + pages + "</span>" +
+    '<button type="button" data-page="' + (offset - data.limit) + '" title="上一页"' + (offset <= 0 ? " disabled" : "") + ">" + ICON.prev + "</button>" +
+    '<button type="button" data-page="' + (offset + data.limit) + '" title="下一页"' + (offset + data.limit >= data.total ? " disabled" : "") + ">" + ICON.next + "</button></div>";
 }
 
 function softCell(text) {
@@ -1324,31 +1338,16 @@ const LIST_BASE = [
   ["run", "最近运行", "148px", function (row) {
     return '<span class="run-cell">' + badge(RUN_STATUS, row.run_status, "—") + (row.run_at ? "<time>" + esc(clock(row.run_at)) + "</time>" : "") + "</span>";
   }],
-  ["run_count", "运行次数", "92px", function (row) { return '<span class="soft num">' + esc(countText(row.run_count)) + "</span>"; }],
-  ["completed_count", "成功数", "80px", function (row) { return '<span class="soft num">' + esc(countText(row.completed_count)) + "</span>"; }],
-  ["failed_count", "失败数", "80px", function (row) { return '<span class="soft num">' + esc(countText(row.failed_count)) + "</span>"; }],
-  ["uncached_input_tokens", "未缓存输入", "104px", function (row) { return '<span class="soft num">' + esc(countText(row.uncached_input_tokens)) + "</span>"; }],
-  ["cache_read_tokens", "缓存读", "104px", function (row) { return '<span class="soft num">' + esc(countText(row.cache_read_tokens)) + "</span>"; }],
-  ["cache_write_tokens", "缓存写", "104px", function (row) { return '<span class="soft num">' + esc(countText(row.cache_write_tokens)) + "</span>"; }],
-  ["output_tokens", "输出 token", "104px", function (row) { return '<span class="soft num">' + esc(countText(row.output_tokens)) + "</span>"; }],
   ["last_activity", "最近活动", "104px", function (row) { return "<time>" + esc(clock(row.last_activity_at)) + "</time>"; }],
   ["result", "执行结果", "220px", function (row) { return softCell(row.result_summary); }]
 ];
-const NUMERIC_COLUMNS = ["run_count", "completed_count", "failed_count", "uncached_input_tokens", "cache_read_tokens", "cache_write_tokens", "output_tokens"];
 const COLUMN_SORT = {
   source: "source",
   item_status: "item_status",
   run: "last_run",
-  run_count: "run_count",
-  completed_count: "completed_count",
-  failed_count: "failed_count",
-  uncached_input_tokens: "uncached_input_tokens",
-  cache_read_tokens: "cache_read_tokens",
-  cache_write_tokens: "cache_write_tokens",
-  output_tokens: "output_tokens",
   last_activity: "last_activity"
 };
-const SORTS_DESC = ["last_activity", "last_run", "run_count", "completed_count", "failed_count", "uncached_input_tokens", "cache_read_tokens", "cache_write_tokens", "output_tokens"];
+const SORTS_DESC = ["last_activity", "last_run"];
 function sortOf(component) { return component.sort || "last_activity"; }
 function naturalDir(sort) { return SORTS_DESC.indexOf(sort) >= 0 || sort.indexOf("field:") === 0 ? "desc" : "asc"; }
 function sortDirOf(component) {
@@ -1374,14 +1373,8 @@ function headCell(component, id, sort, label, numeric, index) {
     '<i class="grip" data-grip title="拖动调整列宽，双击恢复"></i></span>';
 }
 
-const LIST_BASE_ADDED = ["run_count", "completed_count", "failed_count"];
 function shownBase(component) {
-  const all = LIST_BASE.map(function (column) { return column[0]; });
-  if (!Array.isArray(component.base_columns)) return all;
-  if (component.base_columns_rev === 2) return component.base_columns;
-  return all.filter(function (key) {
-    return component.base_columns.indexOf(key) >= 0 || LIST_BASE_ADDED.indexOf(key) >= 0;
-  });
+  return Array.isArray(component.base_columns) ? component.base_columns : LIST_BASE.map(function (column) { return column[0]; });
 }
 
 function listColumns(component, data) {
@@ -1423,7 +1416,7 @@ function listColumns(component, data) {
       }
     };
   });
-  // Next to the counts and tokens, ahead of the last two columns.
+  // Ahead of the last two columns.
   const tail = rest.filter(function (column) { return column.key === "last_activity" || column.key === "result"; });
   return source.concat(attributes, rest.filter(function (column) { return tail.indexOf(column) < 0; }), fields, tail);
 }
@@ -1432,15 +1425,10 @@ function listHtml(component, data) {
   const oneChannel = Boolean(listScope(component));
   const columns = listColumns(component, data);
   const rows = data.rows || [];
-  const total = data.total || 0;
-  if (!total) return blank("没有符合条件的会话");
-  const offset = data.offset || 0;
-  const limit = data.limit || 20;
-  const pages = Math.max(1, Math.ceil(total / limit));
-  const page = Math.floor(offset / limit) + 1;
+  if (!data.total) return blank("没有符合条件的会话");
   const template = "grid-template-columns:" + [columnWidth(component, "title", "260px")].concat(columns.map(function (column) { return column.width; })).join(" ");
   const head = columns.map(function (column, index) {
-    return headCell(component, column.id, column.sort, column.label, column.numeric || NUMERIC_COLUMNS.indexOf(column.key) >= 0, index + 1);
+    return headCell(component, column.id, column.sort, column.label, column.numeric, index + 1);
   }).join("");
   return '<div class="list' + (oneChannel ? " is-one" : "") + '"><div class="lscroll"><div class="lhead" style="' + template + '">' + headCell(component, "title", "title", "会话", false, 0) +
     head + '</div><div class="lbody">' +
@@ -1449,14 +1437,9 @@ function listHtml(component, data) {
         '<span class="name">' + (row.unreplied ? '<i title="未回复"></i>' : "") + esc(row.label) + "</span>" +
         columns.map(function (column) { return column.cell(row); }).join("") + "</button>";
     }).join("") + "</div></div>" +
-    '<div class="pager"><span class="num"><b>' + (offset + 1) + "–" + Math.min(offset + limit, total) + "</b> · 共 " + total.toLocaleString("zh-CN") + " 条</span>" +
-    '<div class="grow"></div>' +
-    '<label class="psize">每页<select data-page-size>' + [10, 20, 50, 100].map(function (size) {
-      return '<option value="' + size + '"' + (size === limit ? " selected" : "") + ">" + size + "</option>";
-    }).join("") + "</select>条</label>" +
-    '<span class="num">' + page + " / " + pages + "</span>" +
-    '<button type="button" data-page="' + (offset - limit) + '" title="上一页"' + (offset <= 0 ? " disabled" : "") + ">" + ICON.prev + "</button>" +
-    '<button type="button" data-page="' + (offset + limit) + '" title="下一页"' + (offset + limit >= total ? " disabled" : "") + ">" + ICON.next + "</button></div></div>";
+    pagerHtml(data, "条", '<label class="psize">每页<select data-page-size>' + [10, 20, 50, 100].map(function (size) {
+      return '<option value="' + size + '"' + (size === data.limit ? " selected" : "") + ">" + size + "</option>";
+    }).join("") + "</select>条</label>") + "</div>";
 }
 
 function listConditions(component) {
@@ -1985,7 +1968,6 @@ function paintHeaderMenu(pop, card, component, cell) {
           item.table_fields = (item.table_fields || []).filter(function (field) { return "field:" + field !== id; });
         } else if (action === "hide" && !key) {
           item.base_columns = shownBase(item).filter(function (column) { return column !== id; });
-          item.base_columns_rev = 2;
         }
         if (action === "hide" && index <= (item.frozen_columns || 0)) item.frozen_columns -= 1;
       });
@@ -2039,7 +2021,7 @@ async function loadPage(card, component, offset) {
     return;
   }
   listOffsets[key] = result.offset || 0;
-  card.querySelector(".body").innerHTML = chartHtml(component, result);
+  card.querySelector(".body").innerHTML = chartHtml(chartView(component, result), result);
   bindChart(card, component);
   bindPager(card, component);
 }
@@ -2283,17 +2265,17 @@ function sanitize(component) {
     } else {
       delete component.columns;
     }
+    // A list made here starts with what the runs of a conversation add up to.
+    if (component.base_columns_rev !== LIST_COLUMNS_REV) {
+      component.table_fields = LIST_RUN_FIELDS.filter(function (id) { return fieldOf(LIST_TABLE, id); });
+      component.base_columns_rev = LIST_COLUMNS_REV;
+    }
     if (Array.isArray(component.base_columns)) {
       const known = LIST_BASE.map(function (column) { return column[0]; });
-      component.base_columns = known.filter(function (key) { return shownBase(component).indexOf(key) >= 0; });
-      component.base_columns_rev = 2;
-      if (component.base_columns.length === known.length) {
-        delete component.base_columns;
-        delete component.base_columns_rev;
-      }
+      component.base_columns = known.filter(function (key) { return component.base_columns.indexOf(key) >= 0; });
+      if (component.base_columns.length === known.length) delete component.base_columns;
     } else {
       delete component.base_columns;
-      delete component.base_columns_rev;
     }
     const fields = (component.table_fields || []).filter(function (id, index, all) { return all.indexOf(id) === index; }).slice(0, LIST_FIELDS_MAX);
     if (fields.length) component.table_fields = fields;
@@ -2338,7 +2320,7 @@ function sanitize(component) {
     return;
   }
   if (component.measure === LIST_MEASURE) component.measure = "run_count";
-  delete component.sort; delete component.source; delete component.columns; delete component.base_columns; delete component.page_size; delete component.in_range;
+  delete component.sort; delete component.source; delete component.columns; delete component.base_columns; delete component.base_columns_rev; delete component.page_size; delete component.in_range;
   delete component.unreplied_only; delete component.item_statuses; delete component.run_statuses; delete component.attribute_filters; delete component.sort_dir;
   delete component.column_widths; delete component.frozen_columns; delete component.table_fields;
   if (component.presentation === "bar" || component.presentation === "line" || (component.presentation === "table" && !component.list_records)) {
@@ -2507,7 +2489,7 @@ function listFieldChoices(picked) {
   const lost = picked.filter(function (id) { return !all.some(function (field) { return field.id === id; }); }).map(function (id) {
     return fieldOf(LIST_TABLE, id) || { id: id, name: lostName(LIST_TABLE + "/" + id, "字段") };
   });
-  return lost.concat(own, all.filter(function (field) { return field.system; }));
+  return lost.concat(inOrder(own.concat(all.filter(function (field) { return field.system; }))));
 }
 let fieldTicket = 0;
 async function paintFields() {
@@ -2538,10 +2520,17 @@ async function paintFields() {
       }).join("");
     }
     const picked = draftComponent.table_fields || [];
-    html += '<div class="group">会话表的字段</div>' + listFieldChoices(picked).map(function (field) {
-      const on = picked.indexOf(field.id) >= 0;
-      return '<label class="toggle"><input type="checkbox" data-table-field="' + esc(field.id) + '"' + (on ? " checked" : picked.length >= LIST_FIELDS_MAX ? " disabled" : "") + ">" + esc(field.name) + "</label>";
-    }).join("") + '<div><button class="text-link" style="margin:0" data-open-table type="button">打开「会话」表，添加查找引用或公式</button></div>';
+    const choices = listFieldChoices(picked);
+    const boxes = function (list) {
+      return list.map(function (field) {
+        const on = picked.indexOf(field.id) >= 0;
+        return '<label class="toggle"><input type="checkbox" data-table-field="' + esc(field.id) + '"' + (on ? " checked" : picked.length >= LIST_FIELDS_MAX ? " disabled" : "") + ">" + esc(field.name) + "</label>";
+      }).join("");
+    };
+    // A helper that is already shown stays in sight.
+    const tucked = choices.filter(function (field) { return field.helper && picked.indexOf(field.id) < 0; });
+    html += '<div class="group">会话表的字段</div>' + boxes(choices.filter(function (field) { return tucked.indexOf(field) < 0; })) +
+      (tucked.length ? '<details class="tucked"><summary>中间字段（' + tucked.length + "）</summary>" + boxes(tucked) + "</details>" : "") + '<div><button class="text-link" style="margin:0" data-open-table type="button">打开「会话」表，添加查找引用或公式</button></div>';
     box.innerHTML = html;
     box.querySelector("[data-open-table]").onclick = function () { openTables(LIST_TABLE); };
     box.querySelectorAll("input[data-table-field]").forEach(function (input) {
@@ -2561,13 +2550,8 @@ async function paintFields() {
           if (key === input.dataset.base) return input.checked;
           return current.indexOf(key) >= 0;
         });
-        if (next.length === LIST_BASE.length) {
-          delete draftComponent.base_columns;
-          delete draftComponent.base_columns_rev;
-        } else {
-          draftComponent.base_columns = next;
-          draftComponent.base_columns_rev = 2;
-        }
+        if (next.length === LIST_BASE.length) delete draftComponent.base_columns;
+        else draftComponent.base_columns = next;
         schedulePreview();
       };
     });
@@ -2604,9 +2588,6 @@ function sortChoices(component) {
   ];
   if (!source) base.push(["source", "渠道"]);
   base.push(["item_status", "编排状态"]);
-  LIST_BASE.forEach(function (column) {
-    if (NUMERIC_COLUMNS.indexOf(column[0]) >= 0) base.push([column[0], column[1]]);
-  });
   (component.columns || []).forEach(function (key) {
     if (source) base.push(["attr:" + key, fieldLabel(source, key)]);
   });
