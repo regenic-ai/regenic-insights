@@ -8,7 +8,7 @@ import { CellError, parseFormula, rewriteRefs, runFormula } from "../src/formula
 import { builtinBoards, openBoards } from "../src/boards.mjs";
 import { hasCostField, priceTables, readPrices } from "../src/prices.mjs";
 import { pageHtml } from "../src/page.mjs";
-import { BoardError, queryBoard, queryDetail, validateBoard } from "../src/query.mjs";
+import { BoardError, queryBoard, queryDetail, queryList, validateBoard } from "../src/query.mjs";
 import { openStore } from "../src/store.mjs";
 import { handleTables } from "../src/tables-api.mjs";
 import { openTables } from "../src/tables.mjs";
@@ -244,6 +244,36 @@ test("a table grouped twice says when it leaves rows out, and keeps the latest d
     const newestFirst = ask([{ field_id: "created_at", grain: "day", sort: { type: "group", order: "desc" } }, { field_id: "recipe_id" }]);
     assert.equal(newestFirst.rows[0].label, "2026-11-30 / recipe-0");
     assert.match(newestFirst.note, /只显示前 100 行/);
+    const byRecipe = ask([{ field_id: "recipe_id" }, { field_id: "created_at", grain: "day" }]);
+    assert.equal(byRecipe.rows.length, 100);
+    assert.equal(byRecipe.rows.some((row) => row.label.includes("2026-11-01")), false);
+    assert.equal(byRecipe.rows.some((row) => row.label.endsWith("2026-11-30")), true);
+    assert.match(byRecipe.note, /共 150 行，只显示最近 100 行/);
+  });
+});
+
+test("a date table sorted by value keeps the rows that sort puts first", () => {
+  withTables(({ store, tables }) => {
+    let seq = 0;
+    for (let day = 1; day <= 30; day += 1) {
+      for (let recipe = 0; recipe < 5; recipe += 1) {
+        for (let n = 0; n < day; n += 1) {
+          const at = `2026-11-${String(day).padStart(2, "0")}T01:00:00.000Z`;
+          store.apply({ seq: String(++seq), kind: "work_run", op: "upsert", record_id: `r${seq}`, at, record: { recipe_id: `recipe-${recipe}`, status: "completed", created_at: at, updated_at: at } });
+        }
+      }
+    }
+    const result = queryBoard(store.database, {
+      id: "b", title: "表", builtin: false,
+      filter: { range: { kind: "absolute", from: "2026-11-01", to: "2026-12-01" }, timezone: "UTC" },
+      components: [{ id: "c", title: "组件", table: "work_runs", presentation: "table", count_all: true, group_by: [{ field_id: "created_at", grain: "day", sort: { type: "value", order: "asc" } }, { field_id: "recipe_id" }] }],
+      layout: [{ component_id: "c", x: 0, y: 0, w: 6, h: 4 }],
+    }, new Date("2026-12-01T00:00:00.000Z"), tables.data).components[0].result;
+    assert.equal(result.rows.length, 100);
+    assert.equal(result.rows[0].label, "2026-11-01 / recipe-0");
+    assert.equal(result.rows.at(-1).label, "2026-11-20 / recipe-4");
+    assert.equal(result.rows.some((row) => row.label.startsWith("2026-11-30")), false);
+    assert.match(result.note, /共 150 行，只显示前 100 行/);
   });
 });
 
@@ -375,6 +405,29 @@ test("token amounts per recipe can be built from an empty start, as the README d
     const amount = add(tables, engine, "work_runs", { name: "输出金额", type: "formula", expression: "[输出 token] * [输出单价] / 1000000" });
     const board = { id: "b", title: "板", filter: { range: { kind: "relative", preset: "last_7_days" }, timezone: "UTC" }, components: [{ id: "c", title: "金额", table: "work_runs", presentation: "table", series: [{ field_id: amount, rollup: "SUM" }], group_by: [{ field_id: "recipe_id" }] }], layout: [{ component_id: "c", x: 0, y: 0, w: 6, h: 4 }] };
     assert.deepEqual(queryBoard(store.database, board, now, tables.data).components[0].result.rows.map((row) => [row.label, row.value]), [["规则一", 120]]);
+  });
+});
+
+test("a conversation list can sum a run field for each conversation", () => {
+  withTables(({ store, tables, engine }) => {
+    seed(store);
+    const amount = add(tables, engine, "work_runs", { name: "两倍输出", type: "formula", expression: "[输出 token] * 2", format: { formatter: "digital", precision: 0 } });
+    const board = {
+      id: "b", title: "板", builtin: false,
+      filter: { range: { kind: "relative", preset: "last_7_days" }, timezone: "UTC" },
+      components: [{ id: "list", dataset: "conversations", measure: "orchestration", presentation: "list", stats: [amount, "output_tokens"] }],
+      layout: [{ component_id: "list", x: 0, y: 0, w: 12, h: 6 }],
+    };
+    const page = queryList(store.database, board, { component_id: "list" }, now, tables.data);
+    assert.deepEqual(page.stat_fields.map((field) => field.name), ["两倍输出", "输出 token"]);
+    assert.deepEqual(Object.fromEntries(page.rows.map((row) => [row.record_id, row.stats])), {
+      "crm:1": { [amount]: 60, output_tokens: 30 },
+      "crm:2": { [amount]: 60, output_tokens: 30 },
+      "crm:3": { [amount]: null, output_tokens: null },
+    });
+    const onlyRecipe = queryList(store.database, { ...board, filter: { ...board.filter, recipe_id: "recipe-1" } }, { component_id: "list" }, now, tables.data);
+    assert.equal(onlyRecipe.rows.find((row) => row.record_id === "crm:1").stats.output_tokens, 30);
+    assert.throws(() => validateBoard({ ...board, components: [{ ...board.components[0], stats: Array.from({ length: 9 }, (_, index) => `f${index}`) }] }), BoardError);
   });
 });
 

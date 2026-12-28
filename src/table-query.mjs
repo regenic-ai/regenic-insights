@@ -258,12 +258,24 @@ function arrange(engine, component, filter, range) {
   if (!second) return base;
   base.groupLabel += ` / ${engine.field(table.id, second.field_id).name}`;
   if (wide) {
-    const lines = outer.items.flatMap((group) => split(engine, table.id, second, group.records, columns, { range, timeField: "", limit: 20 }).items
-      .map((item) => ({ key: JSON.stringify([group.key, item.key]), label: `${group.label} / ${item.label}`, records: item.records })));
-    // A timeline runs from the oldest group, so the rows left out are the oldest ones. Otherwise they are the smallest.
-    const dated = outer.timeline && (first.sort?.order ?? "asc") === "asc";
-    base.groups = lines.length <= MAX_ROWS ? lines : dated ? lines.slice(-MAX_ROWS) : lines.slice(0, MAX_ROWS);
-    if (lines.length > MAX_ROWS) base.note = [base.note, `共 ${lines.length.toLocaleString("zh-CN")} 行，只显示${dated ? "最近" : "前"} ${MAX_ROWS} 行。`].filter(Boolean).join(" ");
+    const parts = outer.items.map((group) => ({ group, inner: split(engine, table.id, second, group.records, columns, { range, timeField: "", limit: 20 }) }));
+    const lines = parts.flatMap(({ group, inner }) => inner.items
+      .map((item) => ({ key: JSON.stringify([group.key, item.key]), label: `${group.label} / ${item.label}`, records: item.records, day: inner.timeline ? item.key : group.key })));
+    // Rows follow the first group, so a timeline that runs forward leaves the oldest rows at the front. A date in the second group is kept by the day itself.
+    const forward = outer.timeline && (first.sort?.type ?? "group") === "group" && (first.sort?.order ?? "asc") === "asc";
+    const byDay = !outer.timeline && parts.some(({ inner }) => inner.timeline);
+    if (lines.length <= MAX_ROWS) base.groups = lines;
+    else if (forward) base.groups = lines.slice(-MAX_ROWS);
+    else if (byDay) {
+      const rank = (day) => (/^\d{4}-\d{2}/.test(day) ? day : "");
+      base.groups = lines.map((line, index) => ({ line, index }))
+        .sort((left, right) => rank(right.line.day).localeCompare(rank(left.line.day)) || left.index - right.index)
+        .slice(0, MAX_ROWS)
+        .sort((left, right) => left.index - right.index)
+        .map((item) => item.line);
+    } else base.groups = lines.slice(0, MAX_ROWS);
+    base.groups = base.groups.map(({ day, ...line }) => line);
+    if (lines.length > MAX_ROWS) base.note = [base.note, `共 ${lines.length.toLocaleString("zh-CN")} 行，只显示${forward || byDay ? "最近" : "前"} ${MAX_ROWS} 行。`].filter(Boolean).join(" ");
     return base;
   }
   // Second-level groups are chosen once for the whole chart, so a colour means the same thing in every column.
