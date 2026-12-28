@@ -669,10 +669,16 @@ function listScope(component) {
 function listKey(componentId) {
   return (current ? current.id : "") + ":" + componentId;
 }
+/** Back to the first page. A page still on its way is dropped, or it would bring its offset back. */
+function resetListPage(componentId) {
+  const key = listKey(componentId);
+  listOffsets[key] = 0;
+  listTickets[key] = (listTickets[key] || 0) + 1;
+}
 function resetListPages() {
   if (!current) return;
   current.components.forEach(function (component) {
-    if (isPaged(component)) listOffsets[listKey(component.id)] = 0;
+    if (isPaged(component)) resetListPage(component.id);
   });
 }
 function listHeading(component) {
@@ -2146,6 +2152,8 @@ function openDrawer(component) {
     presentation: "number"
   };
   sanitize(draftComponent);
+  // Generated titles used to be saved as if they had been typed.
+  if (draftComponent.table && draftComponent.title === autoTitle(draftComponent)) draftComponent.title = "";
   sources = null;
   $("#drawer-title").textContent = creating ? "添加组件" : "编辑组件";
   $("#d-delete").hidden = creating;
@@ -2658,10 +2666,10 @@ $("#d-delete").onclick = function () {
 };
 $("#d-apply").onclick = function () {
   if (draftComponent.presentation === "list") delete draftComponent.title;
-  else draftComponent.title = $("#d-title").value.trim() || autoTitle(draftComponent);
+  else draftComponent.title = $("#d-title").value.trim() || (draftComponent.table ? "" : autoTitle(draftComponent));
   sanitize(draftComponent);
   dropUnfinished(draftComponent);
-  delete listOffsets[listKey(draftComponent.id)];
+  resetListPage(draftComponent.id);
   delete viewEdits[listKey(draftComponent.id)];
   if (creating) {
     const list = draftComponent.presentation === "list";

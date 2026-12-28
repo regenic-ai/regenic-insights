@@ -19,7 +19,7 @@ export function handleTables({ method, url, body, tables, engine, boards, rename
     if (renamed) renameOptions(renamed);
     return renamed ? { renamed } : {};
   }
-  if (kind === "usage" && method === "GET") return usage(tables.data, boards, tableId, itemId);
+  if (kind === "usage" && method === "GET") return usage(tables.data, boards, engine().schema, tableId, itemId);
   if (!kind) {
     if (method === "PUT") {
       tables.renameTable(tableId, body.name);
@@ -121,8 +121,16 @@ function usesField(component, fieldId) {
   ].includes(fieldId);
 }
 
+/** The name the page gives a component without a title. */
+function autoTitle(schema, component) {
+  const table = schema.get(component.table);
+  const name = (item) => table?.byId.get(item.field_id)?.name ?? "字段";
+  const groups = (component.group_by ?? []).map(name);
+  return (groups.length ? `按${groups.join("、")} · ` : "") + (component.count_all ? `${table?.name ?? "数据表"}数` : (component.series ?? []).map(name).join(" · "));
+}
+
 /** What stops working when this table or field is deleted. Nothing else is deleted with it. */
-function usage(data, boards, tableId, fieldId) {
+function usage(data, boards, schema, tableId, fieldId) {
   const fields = dependents(data, tableId, fieldId);
   const lost = [...(fieldId ? [`${tableId}/${fieldId}`] : []), ...fields.map((item) => item.key)];
   const reads = (component) => {
@@ -133,6 +141,6 @@ function usage(data, boards, tableId, fieldId) {
   };
   return {
     fields: fields.map((item) => item.place),
-    components: boards.flatMap((board) => board.components.filter(reads).map((component) => `仪表盘「${board.title}」的${component.presentation === "list" ? "分页列表" : `「${component.title}」`}`)),
+    components: boards.flatMap((board) => board.components.filter(reads).map((component) => `仪表盘「${board.title}」的${component.presentation === "list" ? "分页列表" : `「${component.title || autoTitle(schema, component)}」`}`)),
   };
 }

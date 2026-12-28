@@ -62,7 +62,8 @@ export function normalizeTableComponent(input) {
   const { format } = cleanFormat(input.number_format);
   return {
     id: input.id,
-    title: typeof input.title === "string" && input.title.trim() ? input.title : "未命名",
+    // Empty means the page names it after what it shows, so the name follows later changes.
+    title: typeof input.title === "string" ? input.title.trim() : "",
     table: input.table,
     presentation: input.presentation,
     ...(countAll ? { count_all: true } : { series: series.map((item) => ({ field_id: item.field_id, rollup: item.rollup })) }),

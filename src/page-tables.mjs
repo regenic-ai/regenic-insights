@@ -843,7 +843,8 @@ function paintTableDrawer() {
     part("drop", function () { component.group_by.splice(1, 1); });
   });
   if ($("#dt-group")) $("#dt-group").onclick = function () {
-    const next = groupPicks(table).filter(function (field) { return field.id !== component.group_by[0].field_id && field.result === "text"; })[0];
+    const rest = inOrder(groupPicks(table)).filter(function (field) { return field.id !== component.group_by[0].field_id; });
+    const next = rest.filter(function (field) { return field.result === "text" && !field.helper; })[0] || rest.filter(isDated)[0] || rest[0];
     if (!next) return toast("没有其他可以分组的字段");
     component.group_by.push({ field_id: next.id });
     change();

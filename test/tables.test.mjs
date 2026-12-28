@@ -313,6 +313,22 @@ test("renaming an option keeps its cells, and removing one can be undone", () =>
   });
 });
 
+test("a component without a title is named after what it shows now", () => {
+  withTables(({ tables, engine }) => {
+    const { id, fields: [name, amount] } = tables.createTable("开销");
+    const board = validateBoard({
+      id: "b", title: "板", builtin: false, filter: { range: { kind: "relative", preset: "last_7_days" }, timezone: "UTC" },
+      components: [{ id: "a", title: " ", table: id, presentation: "table", series: [{ field_id: amount.id, rollup: "SUM" }], group_by: [{ field_id: name.id }] }, { id: "b", title: "自己写的", table: id, presentation: "number", count_all: true }],
+      layout: [{ component_id: "a", x: 0, y: 0, w: 6, h: 4 }, { component_id: "b", x: 6, y: 0, w: 3, h: 2 }],
+    });
+    assert.deepEqual(board.components.map((component) => component.title), ["", "自己写的"]);
+    const used = () => handleTables({ method: "GET", url: new URL(`http://x/api/tables/${id}/usage`), tables, engine, boards: [board] }).components;
+    assert.deepEqual(used(), ["仪表盘「板」的「按名称 · 数值」", "仪表盘「板」的「自己写的」"]);
+    tables.saveField(id, { ...amount, name: "金额" }, engine().schema, engine());
+    assert.equal(used()[0], "仪表盘「板」的「按名称 · 金额」");
+  });
+});
+
 test("renaming an option carries over to conditions, filters and undo", () => {
   withTables(({ tables, engine }) => {
     const root = mkdtempSync(join(tmpdir(), "insights-rename-"));
