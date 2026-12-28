@@ -1016,7 +1016,7 @@ async function query() {
   const token = ++queryToken;
   const tickets = {};
   current.components.forEach(function (component) {
-    if (component.presentation === "list") tickets[component.id] = listTickets[listKey(component.id)] || 0;
+    if (isPaged(component)) tickets[component.id] = listTickets[listKey(component.id)] || 0;
   });
   const body = draft();
   body.list_views = listViews();
@@ -1063,7 +1063,7 @@ function render(result, tickets) {
     const component = viewed(saved);
     const key = listKey(component.id);
     const moved = isPaged(component) && (listTickets[key] || 0) !== (started[component.id] || 0);
-    const data = moved ? { loading: true } : (byId[component.id] || {});
+    const data = moved ? { loading: true, note: (byId[component.id] || {}).note } : (byId[component.id] || {});
     const card = document.createElement("article");
     card.className = "widget";
     place(card, cell);
@@ -1075,7 +1075,7 @@ function render(result, tickets) {
       bindAttributeFilters(card, component);
       paintViewState(card, component);
     }
-    if (moved) loadPage(card, component, listOffsets[key] || 0);
+    if (moved) loadPage(card, component, listOffsets[key] || 0, true);
     bindMove(card, cell);
     card.querySelector("[data-act=edit]").onclick = function () { openDrawer(component); };
     card.querySelector("[data-act=remove]").onclick = function () { removeComponent(component); };
@@ -2004,7 +2004,8 @@ function bindPager(card, component) {
   };
 }
 
-async function loadPage(card, component, offset) {
+/** "waiting" says the card shows no rows yet, so a problem has to be written on it. */
+async function loadPage(card, component, offset, waiting) {
   const key = listKey(component.id);
   listOffsets[key] = Math.max(0, offset);
   const ticket = (listTickets[key] = (listTickets[key] || 0) + 1);
@@ -2017,7 +2018,8 @@ async function loadPage(card, component, offset) {
   if (listTickets[key] !== ticket || !card.isConnected) return;
   if (result.rebuilding) return;
   if (result.error) {
-    toast(result.error);
+    if (waiting) card.querySelector(".body").innerHTML = blank(result.error);
+    else toast(result.error);
     return;
   }
   listOffsets[key] = result.offset || 0;

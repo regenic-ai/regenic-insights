@@ -261,6 +261,8 @@ test("tables show every group, a page at a time, newest day first", () => {
     const single = turn([{ field_id: "result_summary" }], 2300);
     assert.deepEqual([single.total, single.rows.length], [2325, 25]);
     assert.equal(queryDetail(store.database, board([{ field_id: "result_summary" }]), { component_id: "c", key: single.rows.at(-1).key }, later, tables.data).total, 1);
+    // The page notes where every paged card stood before asking, or a refresh would take an earlier page turn for a new one.
+    assert.match(pageHtml(), /if \(isPaged\(component\)\) tickets\[component\.id\] = listTickets/);
     const views = { ...board([day, recipe]), list_views: { c: { offset: 50 } } };
     assert.equal(queryBoard(store.database, views, later, tables.data).components[0].result.offset, 50);
   });
