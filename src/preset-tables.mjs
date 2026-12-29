@@ -64,7 +64,7 @@ export function presetTables() {
           name: "总金额",
           type: "formula",
           format: MONEY,
-          expression: TOKENS.map(([token]) => `[$amount_${token}]`).join(" + "),
+          expression: `IF(COUNTA(${TOKENS.map(([token]) => `[$amount_${token}]`).join(", ")}) = 0, BLANK(), ${TOKENS.map(([token]) => `IFBLANK([$amount_${token}], 0)`).join(" + ")})`,
         },
       ],
       conversations: [
@@ -92,13 +92,36 @@ export function mergePreset(data, preset = presetTables()) {
   const takenName = data.tables.some((table) => table.id === PRICE_TABLE || table.name === "链路单价");
   if (!takenName && !hasCostField(data)) {
     data.tables.push(structuredClone(preset.tables[0]));
+    const ids = new Map();
     for (const [tableId, fields] of Object.entries(preset.system)) {
       const list = (data.system[tableId] ??= []);
       for (const field of fields) {
-        if (!list.some((item) => item.id === field.id || item.name === field.name)) list.push(structuredClone(field));
+        const sameId = list.find((item) => item.id === field.id);
+        const sameName = list.find((item) => item.name === field.name);
+        if (sameId || sameName) {
+          ids.set(field.id, (sameId ?? sameName).id);
+          continue;
+        }
+        list.push(remapField(field, ids));
+        ids.set(field.id, field.id);
       }
     }
   }
   data.preset_rev = PRESET_REV;
   return true;
+}
+
+/** Point formulas and lookups at a field the user already created under the same name. */
+function remapField(field, ids) {
+  const next = structuredClone(field);
+  if (next.expression) next.expression = next.expression.replace(/\[\$([^\]]+)\]/g, (_, id) => `[$${ids.get(id) ?? id}]`);
+  if (next.select) next.select = ids.get(next.select) ?? next.select;
+  if (next.where) {
+    next.where = next.where.map((condition) => ({
+      ...condition,
+      ...(condition.field_id ? { field_id: ids.get(condition.field_id) ?? condition.field_id } : {}),
+      ...(condition.value?.type === "field_ref" ? { value: { ...condition.value, field_id: ids.get(condition.value.field_id) ?? condition.value.field_id } } : {}),
+    }));
+  }
+  return next;
 }

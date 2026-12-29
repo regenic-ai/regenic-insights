@@ -261,6 +261,42 @@ test("filled default prices turn token counts into amounts", () => {
   });
 });
 
+test("a missing token amount counts as zero in the total", () => {
+  withTables(({ store, tables, engine }) => {
+    seed(store);
+    tables.ensurePreset();
+    tables.saveRow("t_recipe_prices", "default", { price_output_tokens: 4 });
+    store.apply({ seq: "90", kind: "conversation", op: "upsert", record_id: "crm:partial", at: "2026-12-01T03:00:00.000Z", record: { display_name: "部分", source: "crm", last_activity_at: "2026-12-01T03:00:00.000Z" } });
+    store.apply({ seq: "91", kind: "work_item", op: "upsert", record_id: "i-partial", at: "2026-12-01T03:00:00.000Z", record: { thread_id: "crm:partial", recipe_id: "recipe-1", status: "done", created_at: "2026-12-01T03:00:00.000Z", updated_at: "2026-12-01T03:00:00.000Z" } });
+    store.apply({ seq: "92", kind: "work_run", op: "upsert", record_id: "partial", at: "2026-12-01T03:00:00.000Z", record: { work_item_id: "i-partial", recipe_id: "recipe-1", status: "completed", created_at: "2026-12-01T03:00:00.000Z", updated_at: "2026-12-01T03:00:00.000Z", output_tokens: 1_000_000 } });
+    const row = engine().rows("work_runs").find((item) => item.id === "partial");
+    assert.equal(engine().value("work_runs", row, "amount_output_tokens"), 4);
+    assert.equal(engine().value("work_runs", row, "amount_total"), 4);
+    const conversation = engine().rows("conversations").find((item) => item.id === "crm:partial");
+    assert.equal(engine().value("conversations", conversation, "conversation_amount_total"), 4);
+  });
+});
+
+test("an existing amount field keeps the preset total working", () => {
+  withTables(({ store, tables, engine }) => {
+    seed(store);
+    const existing = add(tables, engine, "work_runs", { name: "输出金额", type: "formula", expression: "[输出 token] * 4 / 1000000" });
+    tables.ensurePreset();
+    assert.equal(tables.data.system.work_runs.some((field) => field.id === "amount_output_tokens"), false);
+    const total = tables.data.system.work_runs.find((field) => field.id === "amount_total");
+    assert.match(total.expression, new RegExp(`\\[\\$${existing}\\]`));
+    const conversation = tables.data.system.conversations.find((field) => field.id === "conversation_amount_output_tokens");
+    assert.equal(conversation.select, existing);
+    store.apply({ seq: "90", kind: "conversation", op: "upsert", record_id: "crm:named", at: "2026-12-01T03:00:00.000Z", record: { display_name: "同名", source: "crm", last_activity_at: "2026-12-01T03:00:00.000Z" } });
+    store.apply({ seq: "91", kind: "work_item", op: "upsert", record_id: "i-named", at: "2026-12-01T03:00:00.000Z", record: { thread_id: "crm:named", recipe_id: "recipe-1", status: "done", created_at: "2026-12-01T03:00:00.000Z", updated_at: "2026-12-01T03:00:00.000Z" } });
+    store.apply({ seq: "92", kind: "work_run", op: "upsert", record_id: "named", at: "2026-12-01T03:00:00.000Z", record: { work_item_id: "i-named", recipe_id: "recipe-1", status: "completed", created_at: "2026-12-01T03:00:00.000Z", updated_at: "2026-12-01T03:00:00.000Z", output_tokens: 1_000_000 } });
+    const row = engine().rows("work_runs").find((item) => item.id === "named");
+    assert.equal(engine().value("work_runs", row, "amount_total"), 4);
+    const listed = engine().rows("conversations").find((item) => item.id === "crm:named");
+    assert.equal(engine().value("conversations", listed, "conversation_amount_output_tokens"), 4);
+  });
+});
+
 test("table components count, sum, group, filter and drill down", () => {
   withTables(({ store, tables, engine }) => {
     seed(store);
