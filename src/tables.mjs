@@ -4,6 +4,7 @@ import { dirname } from "node:path";
 import { AGGREGATES, dependencies, LOOKUP_OPERATORS, namesToIds, SYSTEM_IDS, SYSTEM_NAMES } from "./compute.mjs";
 import { CellError, LinkValue, mentionsText, parseFormula } from "./formula.mjs";
 import { markPriceHelpers } from "./prices.mjs";
+import { mergePreset } from "./preset-tables.mjs";
 import { addRunFields } from "./run-fields.mjs";
 import { BoardError } from "./shared.mjs";
 
@@ -415,6 +416,14 @@ export function openTables(path, { initial = () => null } = {}) {
         table.rows = table.rows.filter((row) => row.id !== rowId);
       });
     },
+    /** Adds the starter price table and amount fields once. Later deletions stay deleted. */
+    ensurePreset() {
+      if ((data.preset_rev ?? 0) >= 1) return false;
+      commit((next) => {
+        mergePreset(next);
+      });
+      return true;
+    },
   };
 }
 
@@ -440,7 +449,7 @@ function read(path) {
   try {
     const parsed = JSON.parse(readFileSync(path, "utf8"));
     if (!Array.isArray(parsed.tables)) throw new Error("tables");
-    return { ...(Number.isInteger(parsed.rev) ? { rev: parsed.rev } : {}), tables: parsed.tables, system: parsed.system && typeof parsed.system === "object" ? parsed.system : {}, removed: parsed.removed && typeof parsed.removed === "object" ? parsed.removed : {} };
+    return { ...(Number.isInteger(parsed.rev) ? { rev: parsed.rev } : {}), ...(Number.isInteger(parsed.preset_rev) ? { preset_rev: parsed.preset_rev } : {}), tables: parsed.tables, system: parsed.system && typeof parsed.system === "object" ? parsed.system : {}, removed: parsed.removed && typeof parsed.removed === "object" ? parsed.removed : {} };
   } catch {
     try {
       renameSync(path, `${path}.damaged-${Date.now()}`);

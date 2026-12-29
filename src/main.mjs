@@ -6,6 +6,7 @@ import { openBoards } from "./boards.mjs";
 import { attributeFields, attributeValues, BoardError, queryBoard, queryDetail, queryList, recipeOptions, recipeSummary } from "./query.mjs";
 import { createEngine } from "./compute.mjs";
 import { hasCostField, priceTables, readPrices } from "./prices.mjs";
+import { presetTables } from "./preset-tables.mjs";
 import { openStore } from "./store.mjs";
 import { openTables } from "./tables.mjs";
 import { handleTables } from "./tables-api.mjs";
@@ -17,7 +18,9 @@ const pageSecret = process.env.REGENIC_EXTENSION_PAGE_SECRET ?? "";
 const dataDir = process.env.REGENIC_EXTENSION_DATA_DIR ?? ".";
 const port = Number(process.env.PORT ?? "0");
 const store = openStore(join(dataDir, "insights.sqlite"));
-const tables = openTables(join(dataDir, "tables.json"), { initial: () => priceTables(readPrices(join(dataDir, "prices.json"))) });
+const savedPrices = priceTables(readPrices(join(dataDir, "prices.json")));
+const tables = openTables(join(dataDir, "tables.json"), { initial: () => savedPrices ?? presetTables() });
+if (!savedPrices) tables.ensurePreset();
 const boards = openBoards(join(dataDir, "boards.json"), store.database, Boolean(store.meta("epoch")), hasCostField(tables.data));
 const state = {
   rebuilding: !store.meta("epoch"),

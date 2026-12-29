@@ -7,6 +7,7 @@ import { createEngine, matches } from "../src/compute.mjs";
 import { CellError, parseFormula, rewriteRefs, runFormula } from "../src/formula.mjs";
 import { builtinBoards, openBoards } from "../src/boards.mjs";
 import { hasCostField, priceTables, readPrices } from "../src/prices.mjs";
+import { presetTables } from "../src/preset-tables.mjs";
 import { pageHtml } from "../src/page.mjs";
 import { BoardError, queryBoard, queryDetail, queryList, validateBoard } from "../src/query.mjs";
 import { openStore } from "../src/store.mjs";
@@ -202,6 +203,62 @@ test("old prices become an ordinary table once", () => {
   } finally {
     rmSync(root, { recursive: true, force: true });
   }
+});
+
+test("a new install starts with an empty price table and amount fields", () => {
+  const root = mkdtempSync(join(tmpdir(), "insights-"));
+  try {
+    const path = join(root, "tables.json");
+    const tables = openTables(path, { initial: () => presetTables() });
+    tables.ensurePreset();
+    assert.equal(tables.data.tables[0].name, "链路单价");
+    assert.deepEqual(tables.data.tables[0].rows, [{ id: "default", cells: {} }]);
+    assert.deepEqual(tables.data.system.work_runs.filter((field) => !field.helper).map((field) => field.name), ["未缓存输入金额", "缓存读金额", "缓存写金额", "输出金额", "总金额"]);
+    assert.deepEqual(tables.data.system.conversations.slice(-5).map((field) => field.name), ["未缓存输入金额", "缓存读金额", "缓存写金额", "输出金额", "总金额"]);
+    tables.removeTable("t_recipe_prices");
+    const again = openTables(path, { initial: () => presetTables() });
+    again.ensurePreset();
+    assert.equal(again.data.tables.length, 0);
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test("an older tables file picks up the starter price table once", () => {
+  const root = mkdtempSync(join(tmpdir(), "insights-"));
+  try {
+    const path = join(root, "tables.json");
+    openTables(path);
+    const tables = openTables(path);
+    tables.ensurePreset();
+    assert.equal(tables.data.tables[0].id, "t_recipe_prices");
+    tables.saveRow("t_recipe_prices", "default", { price_output_tokens: 8 });
+    const again = openTables(path);
+    again.ensurePreset();
+    assert.equal(again.data.tables[0].rows[0].cells.price_output_tokens, 8);
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test("filled default prices turn token counts into amounts", () => {
+  withTables(({ store, tables, engine }) => {
+    seed(store);
+    tables.ensurePreset();
+    tables.saveRow("t_recipe_prices", "default", {
+      price_uncached_input_tokens: 1,
+      price_cache_read_tokens: 2,
+      price_cache_write_tokens: 3,
+      price_output_tokens: 4,
+    });
+    store.apply({ seq: "90", kind: "conversation", op: "upsert", record_id: "crm:priced", at: "2026-12-01T03:00:00.000Z", record: { display_name: "计价", source: "crm", last_activity_at: "2026-12-01T03:00:00.000Z" } });
+    store.apply({ seq: "91", kind: "work_item", op: "upsert", record_id: "i-priced", at: "2026-12-01T03:00:00.000Z", record: { thread_id: "crm:priced", recipe_id: "recipe-1", status: "done", created_at: "2026-12-01T03:00:00.000Z", updated_at: "2026-12-01T03:00:00.000Z" } });
+    store.apply({ seq: "92", kind: "work_run", op: "upsert", record_id: "priced", at: "2026-12-01T03:00:00.000Z", record: { work_item_id: "i-priced", recipe_id: "recipe-1", status: "completed", created_at: "2026-12-01T03:00:00.000Z", updated_at: "2026-12-01T03:00:00.000Z", uncached_input_tokens: 1_000_000, cache_read_tokens: 1_000_000, cache_write_tokens: 1_000_000, output_tokens: 1_000_000 } });
+    const row = engine().rows("work_runs").find((item) => item.id === "priced");
+    assert.equal(engine().value("work_runs", row, "amount_total"), 10);
+    const conversation = engine().rows("conversations").find((item) => item.id === "crm:priced");
+    assert.equal(engine().value("conversations", conversation, "conversation_amount_total"), 10);
+  });
 });
 
 test("table components count, sum, group, filter and drill down", () => {
