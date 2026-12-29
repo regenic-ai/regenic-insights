@@ -1,10 +1,10 @@
 import { randomBytes } from "node:crypto";
 import { existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
-import { dirname } from "node:path";
+import { dirname, join } from "node:path";
 import { AGGREGATES, dependencies, LOOKUP_OPERATORS, namesToIds, SYSTEM_IDS, SYSTEM_NAMES } from "./compute.mjs";
 import { CellError, LinkValue, mentionsText, parseFormula } from "./formula.mjs";
-import { markPriceHelpers } from "./prices.mjs";
-import { mergePreset } from "./preset-tables.mjs";
+import { markPriceHelpers, priceTables, readPrices } from "./prices.mjs";
+import { mergePreset, presetTables } from "./preset-tables.mjs";
 import { addRunFields } from "./run-fields.mjs";
 import { BoardError } from "./shared.mjs";
 
@@ -216,6 +216,17 @@ function convertCell(field, { value, text, lost }, recordOf) {
   } catch {
     return null;
   }
+}
+
+/**
+ * Opens the tables of one install. Old prices become a table the first time this file is created.
+ * The starter price table is added once after that, including when the old price file is still there.
+ */
+export function openDataTables(dataDir) {
+  const saved = priceTables(readPrices(join(dataDir, "prices.json")));
+  const tables = openTables(join(dataDir, "tables.json"), { initial: () => saved ?? presetTables() });
+  tables.ensurePreset();
+  return tables;
 }
 
 /**

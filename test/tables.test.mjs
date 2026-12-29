@@ -12,7 +12,7 @@ import { pageHtml } from "../src/page.mjs";
 import { BoardError, queryBoard, queryDetail, queryList, validateBoard } from "../src/query.mjs";
 import { openStore } from "../src/store.mjs";
 import { handleTables } from "../src/tables-api.mjs";
-import { openTables } from "../src/tables.mjs";
+import { openDataTables, openTables } from "../src/tables.mjs";
 
 const now = new Date("2026-12-03T12:00:00.000Z");
 
@@ -241,6 +241,25 @@ test("an older tables file picks up the starter price table once", () => {
   }
 });
 
+test("leftover old prices still add the starter table after the migrated one was removed", () => {
+  const root = mkdtempSync(join(tmpdir(), "insights-"));
+  try {
+    const old = join(root, "prices.json");
+    writeFileSync(old, JSON.stringify({ currency: "CNY", default: { output_tokens: 4 }, recipes: {} }));
+    // 0.2.0 wrote the migrated table and left prices.json in place, without a preset revision.
+    const migrated = openTables(join(root, "tables.json"), { initial: () => priceTables(readPrices(old)) });
+    migrated.removeTable("t_recipe_prices");
+    withStore(root, (store) => migrated.removeField("work_runs", "token_cost", createEngine(store.database, migrated.data, { now }).schema));
+    const again = openDataTables(root);
+    assert.equal(again.data.tables[0].id, "t_recipe_prices");
+    assert.deepEqual(again.data.tables[0].rows, [{ id: "default", cells: {} }]);
+    assert.equal(again.data.system.work_runs.some((field) => field.id === "amount_total"), true);
+    assert.equal(again.data.preset_rev, 1);
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
 test("filled default prices turn token counts into amounts", () => {
   withTables(({ store, tables, engine }) => {
     seed(store);
@@ -274,6 +293,27 @@ test("a missing token amount counts as zero in the total", () => {
     assert.equal(engine().value("work_runs", row, "amount_total"), 4);
     const conversation = engine().rows("conversations").find((item) => item.id === "crm:partial");
     assert.equal(engine().value("conversations", conversation, "conversation_amount_total"), 4);
+  });
+});
+
+test("a recipe row with some prices still uses the default for the rest", () => {
+  withTables(({ store, tables, engine }) => {
+    seed(store);
+    tables.ensurePreset();
+    tables.saveRow("t_recipe_prices", "default", {
+      price_uncached_input_tokens: 1,
+      price_cache_read_tokens: 2,
+      price_cache_write_tokens: 3,
+      price_output_tokens: 4,
+    });
+    tables.addRow("t_recipe_prices", { recipe: "recipe-1", price_output_tokens: 8 });
+    store.apply({ seq: "90", kind: "conversation", op: "upsert", record_id: "crm:mixed", at: "2026-12-01T03:00:00.000Z", record: { display_name: "混填", source: "crm", last_activity_at: "2026-12-01T03:00:00.000Z" } });
+    store.apply({ seq: "91", kind: "work_item", op: "upsert", record_id: "i-mixed", at: "2026-12-01T03:00:00.000Z", record: { thread_id: "crm:mixed", recipe_id: "recipe-1", status: "done", created_at: "2026-12-01T03:00:00.000Z", updated_at: "2026-12-01T03:00:00.000Z" } });
+    store.apply({ seq: "92", kind: "work_run", op: "upsert", record_id: "mixed", at: "2026-12-01T03:00:00.000Z", record: { work_item_id: "i-mixed", recipe_id: "recipe-1", status: "completed", created_at: "2026-12-01T03:00:00.000Z", updated_at: "2026-12-01T03:00:00.000Z", uncached_input_tokens: 1_000_000, cache_read_tokens: 1_000_000, cache_write_tokens: 1_000_000, output_tokens: 1_000_000 } });
+    const row = engine().rows("work_runs").find((item) => item.id === "mixed");
+    assert.equal(engine().value("work_runs", row, "amount_uncached_input_tokens"), 1);
+    assert.equal(engine().value("work_runs", row, "amount_output_tokens"), 8);
+    assert.equal(engine().value("work_runs", row, "amount_total"), 14);
   });
 });
 

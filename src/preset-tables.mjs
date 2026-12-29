@@ -27,7 +27,7 @@ export function presetTables() {
     name: `${name}金额`,
     type: "formula",
     format: MONEY,
-    expression: `[$${token}] * IF([$own_price_rows] > 0, [$own_${token}], [$default_${token}]) / 1000000`,
+    expression: `[$${token}] * IFBLANK([$own_${token}], [$default_${token}]) / 1000000`,
   });
   const conversationAmount = ([token, name]) => ({
     id: `conversation_amount_${token}`,
@@ -55,7 +55,6 @@ export function presetTables() {
     }],
     system: {
       work_runs: [
-        lookup("own_price_rows", "链路单价行数", "recipe", own, "counta"),
         ...TOKENS.map(([token, name]) => lookup(`own_${token}`, `链路${name}单价`, `price_${token}`, own, "average")),
         ...TOKENS.map(([token, name]) => lookup(`default_${token}`, `默认${name}单价`, `price_${token}`, fallback, "average")),
         ...TOKENS.map(amount),
