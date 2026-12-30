@@ -1,5 +1,5 @@
 import { drilldown, queryDataset } from "./dataset-query.mjs";
-import { pageStart } from "./shared.mjs";
+import { enumerateBuckets, pageStart } from "./shared.mjs";
 import { componentQueryRequest } from "./component-query.mjs";
 import { MEASURE_SPEC, MEASURE_TIME } from "./measure-table.mjs";
 
@@ -21,6 +21,15 @@ export function canQueryTableWithEngine(engine, component) {
 export function canQueryMeasureWithEngine(component) {
   return Boolean(component?.dataset && component.presentation === "number" && component.measure && MEASURE_SPEC[component.measure]
     && !component.split && !component.grain && !component.list_records);
+}
+
+/** The next migration slice covers custom charts with one continuous time axis. */
+export function canQueryChartWithEngine(engine, component) {
+  if (!component?.table || !["bar", "line"].includes(component.presentation)) return false;
+  const groups = component.group_by ?? [];
+  if (groups.length !== 1 || groups[0].sort || !groups[0].grain) return false;
+  const timeField = Object.hasOwn(component, "time_field") ? component.time_field : engine.table(component.table).time;
+  return Boolean(timeField) && groups[0].field_id === timeField;
 }
 
 export function queryMeasureWithEngine(engine, component, filter, range) {
@@ -45,6 +54,72 @@ export function drilldownMeasureWithEngine(engine, component, filter, range, key
   const answer = drilldown(engine, {
     ...request,
     drilldown: { key: genericKey(key, request), measure: component.measure, offset, limit },
+  });
+  return { items: answer.items, total: answer.total };
+}
+
+export function queryChartWithEngine(engine, component, filter, range) {
+  const group = component.group_by?.[0];
+  if (!group || enumerateBuckets(range, group.grain).length > 400) return null;
+  const request = tableRequest(engine, component, filter, range);
+  const answer = queryDataset(engine, request);
+  // The old renderer rejects oversized time axes and the generic endpoint caps large responses.
+  if (answer.next_offset != null) return null;
+  const columns = request.measures.map((id, index) => columnOf(engine, component, id, index));
+  const note = [...answer.warnings, ...answer.ignored_filters.map((item) => item.reason)].filter(Boolean).join(" ");
+  const result = {
+    presentation: component.presentation,
+    style: "value",
+    columns,
+    group_label: engine.field(component.table, group.field_id).name,
+    ...(note ? { note } : {}),
+  };
+  const points = answer.rows.map((row) => ({
+    key: row.time,
+    label: row._labels?.time ?? row.time,
+    values: request.measures.map((measure) => row[measure] ?? null),
+  }));
+  if (component.presentation === "line") {
+    return {
+      ...result,
+      series: columns.map((column, index) => ({
+        key: columns.length === 1 ? "all" : column.key,
+        label: columns.length === 1 ? component.title : column.label,
+        points: points.map((point) => {
+          const value = point.values[index];
+          return { key: point.key, label: point.label, value, style: styleOf(value, request.measures[index]) };
+        }),
+      })),
+    };
+  }
+  return {
+    ...result,
+    buckets: points.map((point) => {
+      const primary = point.values[0];
+      return {
+        key: point.key,
+        label: point.label,
+        value: primary,
+        style: styleOf(primary, request.measures[0]),
+        ...(columns.length > 1 ? {
+          series: columns.map((column, index) => {
+            const value = point.values[index];
+            return { key: column.key, label: column.label, value, style: styleOf(value, request.measures[index]) };
+          }),
+        } : {}),
+      };
+    }),
+  };
+}
+
+export function drilldownChartWithEngine(engine, component, filter, range, key, seriesKey, offset, limit) {
+  const request = tableRequest(engine, component, filter, range);
+  const columns = request.measures.map((id, index) => columnOf(engine, component, id, index));
+  const at = columns.findIndex((column) => column.key === seriesKey);
+  const measure = request.measures[at >= 0 ? at : 0];
+  const answer = drilldown(engine, {
+    ...request,
+    drilldown: { key: genericKey(key, request), measure, offset, limit },
   });
   return { items: answer.items, total: answer.total };
 }
@@ -101,6 +176,7 @@ function genericKey(key, request) {
   // The legacy result exposes a bare key for one dimension, while Query Engine
   // keeps every grouping key in an array so multi-dimensional drilldown is stable.
   if ((request.dimensions ?? []).length === 1 && !request.time?.grain) return JSON.stringify([key]);
+  if (!(request.dimensions ?? []).length && request.time?.grain) return JSON.stringify([key]);
   return key;
 }
 

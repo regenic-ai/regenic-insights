@@ -4,7 +4,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
 import { createEngine } from "../src/compute.mjs";
-import { drilldownMeasureWithEngine, drilldownTableWithEngine, queryMeasureWithEngine, queryTableWithEngine } from "../src/dashboard-query.mjs";
+import { drilldownChartWithEngine, drilldownMeasureWithEngine, drilldownTableWithEngine, queryChartWithEngine, queryMeasureWithEngine, queryTableWithEngine } from "../src/dashboard-query.mjs";
 import { addRunFields } from "../src/run-fields.mjs";
 import { resolveRange } from "../src/shared.mjs";
 import { openStore } from "../src/store.mjs";
@@ -66,6 +66,37 @@ test("migrated custom tables and their drilldown share one generic request", () 
     const result = queryTableWithEngine(engine, component, filter, range, 0);
     assert.deepEqual(result.rows.map((row) => [row.key, row.value]), [["完成", 3], ["失败", 2]]);
     const detail = drilldownTableWithEngine(engine, component, filter, range, "完成", "summary:0", 0, 50);
+    assert.deepEqual([detail.total, detail.items.length], [1, 1]);
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test("migrated custom time charts keep dense buckets and drilldown", () => {
+  const root = mkdtempSync(join(tmpdir(), "dashboard-chart-query-"));
+  try {
+    const store = openStore(join(root, "insights.sqlite"));
+    const tables = openTables(join(root, "tables.json"));
+    const table = tables.createTable("趋势");
+    const currentEngine = () => createEngine(store.database, tables.data, { now, timezone: "UTC" });
+    const date = tables.saveField(table.id, { name: "日期", type: "date" }, currentEngine().schema).id;
+    const amount = table.fields.find((field) => field.name === "数值").id;
+    tables.addRow(table.id, { [date]: "2026-12-01", [amount]: 3 });
+    const engine = currentEngine();
+    const component = {
+      id: "trend",
+      title: "金额趋势",
+      table: table.id,
+      presentation: "bar",
+      time_field: date,
+      series: [{ field_id: amount, rollup: "SUM" }],
+      group_by: [{ field_id: date, grain: "day" }],
+    };
+    const filter = { range: { kind: "absolute", from: "2026-12-01T00:00:00.000Z", to: "2026-12-03T00:00:00.000Z" }, timezone: "UTC" };
+    const range = resolveRange(filter, now);
+    const result = queryChartWithEngine(engine, component, filter, range);
+    assert.deepEqual(result.buckets.map((bucket) => [bucket.key, bucket.value]), [["2026-12-01", 3], ["2026-12-02", null]]);
+    const detail = drilldownChartWithEngine(engine, component, filter, range, "2026-12-01", "trend:0", 0, 50);
     assert.deepEqual([detail.total, detail.items.length], [1, 1]);
   } finally {
     rmSync(root, { recursive: true, force: true });

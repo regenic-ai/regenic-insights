@@ -31,7 +31,7 @@ import { isRecordList, migrateRecordList, normalizeRecordList, queryRecordList }
 import { locateTableRows, normalizeTableComponent, queryTableComponent } from "./table-query.mjs";
 import { withView } from "./views.mjs";
 import { componentQuery } from "./component-query.mjs";
-import { canQueryMeasureWithEngine, canQueryTableWithEngine, drilldownMeasureWithEngine, drilldownTableWithEngine, queryMeasureWithEngine, queryTableWithEngine } from "./dashboard-query.mjs";
+import { canQueryChartWithEngine, canQueryMeasureWithEngine, canQueryTableWithEngine, drilldownChartWithEngine, drilldownMeasureWithEngine, drilldownTableWithEngine, queryChartWithEngine, queryMeasureWithEngine, queryTableWithEngine } from "./dashboard-query.mjs";
 
 export { BoardError, nearestRank, resolveRange };
 
@@ -166,6 +166,10 @@ export function queryDetail(database, board, body, now = new Date(), definitions
   const limit = Math.min(100, Math.max(1, Number(body.limit) || 50));
   if (component.table) {
     try {
+      if (canQueryChartWithEngine(engine(), component)) {
+        const migrated = drilldownChartWithEngine(engine(), component, valid.filter, range, body.key, body.series_key, offset, limit);
+        if (migrated) return migrated;
+      }
       if (canQueryTableWithEngine(engine(), component)) {
         return drilldownTableWithEngine(engine(), component, valid.filter, range, body.key, body.series_key, offset, limit);
       }
@@ -539,6 +543,10 @@ function queryComponent(database, component, filter, now, listView, engine) {
     const tableEngine = engine();
     const range = resolveRange(filter, now);
     try {
+      if (canQueryChartWithEngine(tableEngine, component)) {
+        const migrated = queryChartWithEngine(tableEngine, component, filter, range);
+        if (migrated) return migrated;
+      }
       if (canQueryTableWithEngine(tableEngine, component)) {
         const migrated = queryTableWithEngine(tableEngine, component, filter, range, view.offset);
         if (migrated) return migrated;
