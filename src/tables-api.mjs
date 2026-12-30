@@ -128,13 +128,16 @@ function usesField(component, fieldId) {
 export function autoTitle(schema, component) {
   const table = schema.get(component.table);
   const name = (item) => table?.byId.get(item.field_id)?.name ?? "字段";
-  const groups = (component.group_by ?? []).map(name);
-  return (groups.length ? `按${groups.join("、")} · ` : "") + (component.count_all ? `${table?.name ?? "数据表"}数` : (component.series ?? []).map(name).join(" · "));
+  const groups = component.group_by ?? [];
+  const time = groups.find((group) => group.grain);
+  const rest = groups.filter((group) => group !== time).map(name);
+  const by = (time ? { day: "每天", week: "每周", month: "每月" }[time.grain] : "") + (rest.length ? `各${rest.join("、")}` : "");
+  return (by ? `${by}的` : "") + (component.count_all ? `${table?.name ?? "数据表"}${table?.system === false ? "记录" : ""}数` : (component.series ?? []).map(name).join("、"));
 }
 
 /** "仪表盘「会话」的「按渠道」", for every component the test accepts. */
 export function componentPlaces(boards, schema, test) {
-  return boards.flatMap((board) => board.components.filter(test).map((component) => `仪表盘「${board.title}」的${component.presentation === "list" ? "分页列表" : `「${component.title || autoTitle(schema, component)}」`}`));
+  return boards.flatMap((board) => board.components.filter(test).map((component) => `仪表盘「${board.title}」的${component.presentation === "list" ? "明细列表" : `「${component.title || autoTitle(schema, component)}」`}`));
 }
 
 /** What stops working when this table or field is deleted. Nothing else is deleted with it. */

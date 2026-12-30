@@ -133,6 +133,7 @@ function columnsOf(engine, component) {
       rollup: item.rollup,
       field_id: item.field_id,
       format: component.number_format ?? field.format ?? null,
+      ...(field.unit && !component.number_format ? { unit: field.unit } : {}),
     };
   });
 }
@@ -331,7 +332,7 @@ export function queryTableComponent(engine, component, filter, range, offset) {
   }
   const { table, columns, groups, inner } = view;
   const [column] = columns;
-  const published = (inner ? inner.map((item) => ({ ...item, format: column.format })) : columns.map(({ key, label, format }) => ({ key, label, format })));
+  const published = (inner ? inner.map((item) => ({ ...item, format: column.format, ...(column.unit ? { unit: column.unit } : {}) })) : columns.map(({ key, label, format, unit }) => ({ key, label, format, ...(unit ? { unit } : {}) })));
   const result = { presentation: component.presentation, style: "value", columns: published, ...(view.note ? { note: view.note } : {}), ...(groups ? { group_label: view.groupLabel } : {}) };
   if (component.presentation === "number") {
     const { value, style } = measureRows(engine, table.id, column, view.rows);

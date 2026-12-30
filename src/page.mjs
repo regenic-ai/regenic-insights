@@ -1,7 +1,9 @@
 import { axisLabel, formatClock, formatMeasure, stacksTokens } from "./display.mjs";
 import { WORDS } from "./words.mjs";
-import { tablesCss, tablesHtml, tablesScript } from "./page-tables.mjs";
+import { tablesCss, tablesScript } from "./page-tables.mjs";
 import { catalogCss, catalogHtml, catalogScript } from "./page-catalog.mjs";
+import { dataCss, dataHtml, dataScript } from "./page-data.mjs";
+import { builderCss, builderHtml, builderScript } from "./page-builder.mjs";
 
 export function pageHtml() {
   return `<!doctype html>
@@ -397,7 +399,7 @@ export function pageHtml() {
   .detail-list time { color: var(--muted); font-size: 12px; font-variant-numeric: tabular-nums; }
 
   .text-link { margin-top: 10px; color: var(--accent); font-size: 12px; }
-${tablesCss}${catalogCss}  .toast { position: fixed; left: 50%; bottom: 24px; transform: translate(-50%, 20px); display: flex; align-items: center; gap: 14px; padding: 10px 14px 10px 16px; border-radius: 10px; background: #1f2329; color: #fff; box-shadow: var(--shadow-lg); opacity: 0; pointer-events: none; transition: all .18s; z-index: 12; }
+${tablesCss}${catalogCss}${dataCss}${builderCss}  .toast { position: fixed; left: 50%; bottom: 24px; transform: translate(-50%, 20px); display: flex; align-items: center; gap: 14px; padding: 10px 14px 10px 16px; border-radius: 10px; background: #1f2329; color: #fff; box-shadow: var(--shadow-lg); opacity: 0; pointer-events: none; transition: all .18s; z-index: 12; }
   .toast.on { opacity: 1; transform: translate(-50%, 0); pointer-events: auto; }
   .toast button { color: #8fb1ff; font-weight: 600; }
 </style>
@@ -406,6 +408,8 @@ ${tablesCss}${catalogCss}  .toast { position: fixed; left: 50%; bottom: 24px; tr
   <header class="bar1">
     <nav class="tabs" id="tabs"></nav>
     <button class="add-board" id="new-board" type="button" title="新建仪表盘"></button>
+    <i class="vsep"></i>
+    <button class="tab" id="data-tab" type="button" data-t="tabData"></button>
   </header>
   <div class="toolbar">
     <div class="seg" id="preset">
@@ -421,57 +425,14 @@ ${tablesCss}${catalogCss}  .toast { position: fixed; left: 50%; bottom: 24px; tr
     <button class="btn plain icon" id="more" type="button" title="更多"></button>
     <div class="menu" id="menu" hidden></div>
   </div>
-  <div class="canvas" id="canvas"><div class="loading"><strong>正在打开</strong><span>整理完数据后会显示仪表盘</span></div></div>
-</div>
+  <div class="canvas" id="canvas"><div class="loading"><strong>正在打开</strong><span>整理完数据后会显示仪表盘</span></div></div>${dataHtml}</div>
 
 <div class="scrim" id="scrim"></div>
-<aside class="panel" id="drawer">
-  <div class="panel-head"><h2 id="drawer-title">添加组件</h2><button class="close" data-close type="button"></button></div>
-  <div class="panel-body">
-    <div class="section" id="f-origin"><div class="label">数据来源</div>
-      <div class="seg full" id="d-origin"><button type="button" data-v="measure">内置指标</button><button type="button" data-v="table">数据集</button></div>
-    </div>
-    <div class="section"><div class="label">图表类型</div><div class="types" id="types"></div></div>
-    <div id="f-table" hidden></div>
-    <div class="section" id="f-measure">
-      <div class="label">指标<span class="hint" id="d-measure-hint"></span></div>
-      <select class="select" id="d-measure"></select>
-      <div class="checks" id="d-measures"></div>
-    </div>
-    <div class="section" id="f-lsource"><label for="d-lsource">渠道</label><select class="select" id="d-lsource"></select></div>
-    <div class="section" id="f-lfields"><div class="label">显示的列<span class="hint">会话名称始终显示</span></div><div class="checks" id="d-lfields"></div></div>
-    <div class="section" id="f-lsort"><div class="label">排序<span class="hint">也可以直接点表头</span></div>
-      <div style="display:flex; gap:8px"><select class="select" id="d-lsort" style="flex:1"></select><div class="seg" id="d-ldir"><button type="button" data-v="asc">升序</button><button type="button" data-v="desc">降序</button></div></div>
-    </div>
-    <div class="section" id="f-litem"><div class="label">编排状态<span class="hint">不选即全部</span></div><div class="pills" id="d-litem"></div></div>
-    <div class="section" id="f-lrun"><div class="label">最近运行<span class="hint">不选即全部</span></div><div class="pills" id="d-lrun"></div></div>
-    <div class="section" id="f-lrange">
-      <label class="toggle"><input id="d-lunreplied" type="checkbox">只看未回复的会话</label>
-      <label class="toggle"><input id="d-lrange" type="checkbox">只列所选时间内有活动的会话</label>
-    </div>
-    <div class="section" id="f-mode"><div class="label">拆分方式</div>
-      <div class="seg full" id="d-mode"><button type="button" data-v="grain">按时间</button><button type="button" data-v="split">按维度</button></div>
-    </div>
-    <div class="section" id="f-split"><label for="d-split">维度</label><select class="select" id="d-split"></select></div>
-    <div class="section" id="f-grain"><div class="label">时间粒度</div>
-      <div class="seg full" id="d-grain"><button type="button" data-v="day">日</button><button type="button" data-v="week">周</button><button type="button" data-v="month">月</button></div>
-    </div>
-    <div class="section" id="f-list"><label class="toggle"><input id="d-list" type="checkbox">逐条列出记录，不汇总</label></div>
-    <div class="section" id="f-title"><label for="d-title">标题</label><input class="text" id="d-title"></div>
-    <div class="section"><div class="label">预览</div><div class="preview" id="preview"></div></div>
-  </div>
-  <div class="panel-foot">
-    <button class="btn danger" id="d-delete" type="button">移除组件</button>
-    <div class="grow"></div>
-    <button class="btn plain" data-close type="button">取消</button>
-    <button class="btn primary" id="d-apply" type="button">完成</button>
-  </div>
-</aside>
-<aside class="panel" id="sheet">
+${builderHtml}<aside class="panel" id="sheet">
   <div class="panel-head"><h2 id="sheet-title">明细</h2><button class="close" data-close type="button"></button></div>
   <div class="panel-body"><div class="detail-list" id="sheet-body"></div></div>
 </aside>
-${tablesHtml}${catalogHtml}<div class="toast" id="toast"><span id="toast-text"></span><button id="toast-action" type="button"></button></div>
+${catalogHtml}<div class="toast" id="toast"><span id="toast-text"></span><button id="toast-action" type="button"></button></div>
 
 <script>
 const ICON = {
@@ -498,9 +459,11 @@ const ICON = {
   hide: '<svg viewBox="0 0 24 24"><path d="M3 12s3.5-6 9-6c1.6 0 3 .5 4.2 1.2M21 12s-3.5 6-9 6c-1.6 0-3-.5-4.2-1.2M4 20L20 4"/></svg>',
   width: '<svg viewBox="0 0 24 24"><path d="M4 12h16M7.5 8.5L4 12l3.5 3.5M16.5 8.5L20 12l-3.5 3.5"/></svg>',
   prev: '<svg viewBox="0 0 24 24"><path d="M14.5 6l-6 6 6 6"/></svg>',
-  next: '<svg viewBox="0 0 24 24"><path d="M9.5 6l6 6-6 6"/></svg>'
+  next: '<svg viewBox="0 0 24 24"><path d="M9.5 6l6 6-6 6"/></svg>',
+  group: '<svg viewBox="0 0 24 24"><path d="M4 5.5h16M8 10.5h12M8 14.5h12M4 19.5h16"/></svg>',
+  columns: '<svg viewBox="0 0 24 24"><rect x="3.5" y="5" width="17" height="14" rx="2"/><path d="M9.2 5v14M14.8 5v14"/></svg>'
 };
-const TYPES = [["number", "指标卡"], ["bar", "柱状图"], ["line", "折线图"], ["pie", "饼图"], ["table", "表格"], ["list", "分页列表"]];
+const TYPES = [["number", "指标卡"], ["bar", "柱状图"], ["line", "折线图"], ["pie", "饼图"], ["table", "表格"], ["list", "明细列表"]];
 const LIST_MEASURE = "orchestration";
 const LIST_TABLE = "conversations";
 const LIST_FIELDS_MAX = 20;
@@ -542,6 +505,7 @@ const $ = function (selector) { return document.querySelector(selector); };
 
 ${tablesScript}
 ${catalogScript}
+${dataScript}
 ${axisLabel.toString()}
 ${formatClock.toString()}
 ${formatMeasure.toString()}
@@ -810,7 +774,9 @@ function dimLabel(dataset, split) {
 }
 function esc(value) { return String(value == null ? "" : value).replace(/[&<>"']/g, function (ch) { return ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" })[ch]; }); }
 function fmt(measure, value, style, unit) {
-  if (COLUMNS[measure]) return formatNumber(value, COLUMNS[measure].format);
+  const column = COLUMNS[measure];
+  if (column && value != null && column.unit && !column.format) return formatMeasure(value * UNIT_MS[column.unit], style, "duration", locale);
+  if (column) return formatNumber(value, column.format);
   return formatMeasure(value, style, MEASURE_UNITS[measure] || "", locale);
 }
 function clock(iso) {
@@ -830,6 +796,7 @@ async function api(path, method, body) {
 
 function paintCopy() {
   document.title = TEXT.title;
+  document.querySelectorAll("[data-t]").forEach(function (node) { node.textContent = TEXT[node.dataset.t]; });
   $("#new-board").title = TEXT.newBoardTitle;
   $("#more").title = TEXT.more;
   $("#add").innerHTML = ICON.plus + "<span>" + TEXT.add + "</span>";
@@ -856,6 +823,9 @@ function applyTheme(theme) {
       return loadNames();
     }).then(function () {
       if (current) paintChrome();
+      DETAILS = {};
+      closePanels();
+      if (inData()) return openData(openTable);
       query();
     });
   }
@@ -927,11 +897,14 @@ function paintSync() {
 function paintChrome() {
   $("#tabs").innerHTML = boards.map(function (board) {
     if (board.id === renamingId) return '<input class="tab-input" id="rename" value="' + esc(board.title) + '">';
-    return '<button type="button" class="tab' + (board.id === current.id ? " on" : "") + '" data-id="' + esc(board.id) + '" title="双击重命名">' + esc(board.title) + "</button>";
+    return '<button type="button" class="tab' + (board.id === current.id && !inData() ? " on" : "") + '" data-id="' + esc(board.id) + '" title="双击重命名">' + esc(board.title) + "</button>";
   }).join("");
-  document.querySelectorAll(".tab").forEach(function (tab) {
+  $("#data-tab").classList.toggle("on", inData());
+  $("#data-tab").onclick = function () { if (!inData()) openData(""); };
+  document.querySelectorAll("#tabs .tab").forEach(function (tab) {
     tab.onclick = function () {
-      if (tab.dataset.id === current.id) return;
+      if (tab.dataset.id === current.id && !inData()) return;
+      leaveData();
       current = boards.filter(function (board) { return board.id === tab.dataset.id; })[0];
       paintChrome();
       query();
@@ -975,7 +948,7 @@ function paintChrome() {
 
 const GLOBAL_FILTERS = {
   channel: { label: "渠道", all: "全部渠道", hint: "仪表盘上的组件都只看这个渠道", none: "还没有会话" },
-  recipe_id: { label: "链路", all: "全部链路", hint: "运行图表和分页列表只看这条链路", none: "还没有链路" }
+  recipe_id: { label: "链路", all: "全部链路", hint: "运行图表和明细列表只看这条链路", none: "还没有链路" }
 };
 function globalMeta(field) {
   const meta = GLOBAL_FILTERS[field];
@@ -1623,12 +1596,14 @@ function recordListHtml(component, data) {
   const columns = (data.columns || []).filter(function (column) { return column.id !== primary.id; });
   const rows = data.rows || [];
   if (!data.total) return blank(TEXT.emptyRecords);
+  // An id says nothing to a reader, so records without a name start with what is known about them.
+  const lead = primary.type === "id" ? columns.shift() : null;
   const template = "grid-template-columns:" + [columnWidth(component, "title", "220px")].concat(columns.map(function (column) { return columnWidth(component, "field:" + column.id, "140px"); })).join(" ");
-  return '<div class="list"><div class="lscroll"><div class="lhead" style="' + template + '">' + headCell(component, "title", "field:" + primary.id, primary.name, false, 0) +
+  return '<div class="list"><div class="lscroll"><div class="lhead" style="' + template + '">' + headCell(component, "title", "field:" + (lead || primary).id, (lead || primary).name, false, 0) +
     columns.map(function (column, index) { return headCell(component, "field:" + column.id, "field:" + column.id, column.name, column.numeric, index + 1); }).join("") +
     '</div><div class="lbody">' + rows.map(function (row) {
       return '<button type="button" class="lrow" style="' + template + '" data-key="' + esc(row.key) + '" data-target="' + esc(row.target || "") + '" data-id="' + esc(row.record_id || "") + '"' + (row.thread_id ? ' data-thread="' + esc(row.thread_id) + '"' : "") + ">" +
-        '<span class="name">' + esc(row.label) + "</span>" +
+        '<span class="name">' + esc(lead ? cellText(lead, (row.cells || {})[lead.id]) || row.label : row.label) + "</span>" +
         columns.map(function (column) {
           const cell = (row.cells || {})[column.id];
           const text = cellText(column, cell);
@@ -1726,7 +1701,7 @@ function paintViewState(card, component) {
 }
 function closeFilterPopovers() {
   document.querySelectorAll(".apop").forEach(function (node) { node.remove(); });
-  document.querySelectorAll(".afilter.open, .hcell.open, .gfilter.open").forEach(function (node) { node.classList.remove("open"); });
+  document.querySelectorAll(".afilter.open, .hcell.open, .gfilter.open, .tgrid .open").forEach(function (node) { node.classList.remove("open"); });
 }
 function boardZone() {
   return (current && current.filter && current.filter.timezone) || localZone;
@@ -2337,7 +2312,7 @@ function removeComponent(component) {
   current.layout = current.layout.filter(function (cell) { return cell.component_id !== component.id; });
   persist();
   query();
-  toast("已移除「" + (component.title || autoTitle(component)) + "」", "撤销", function () {
+  toast(say("removedName", { name: component.title || autoTitle(component) }), TEXT.undoWord, function () {
     board.components = before.components;
     board.layout = before.layout;
     if (current === board) { persist(); query(); }
@@ -2356,136 +2331,9 @@ function closePanels() {
 $("#scrim").onclick = closePanels;
 
 
-function openDrawer(component, preset) {
-  creating = !component;
-  draftComponent = component || preset ? JSON.parse(JSON.stringify(component || preset)) : {
-    id: "c" + Date.now().toString(16),
-    title: "",
-    dataset: "work_runs",
-    measure: "run_count",
-    presentation: "number"
-  };
-  sanitize(draftComponent);
-  // Generated titles used to be saved as if they had been typed.
-  if (draftComponent.table && draftComponent.presentation !== "list" && draftComponent.title === autoTitle(draftComponent)) draftComponent.title = "";
-  sources = null;
-  $("#drawer-title").textContent = creating ? TEXT.add : TEXT.edit;
-  $("#d-delete").hidden = creating;
-  $("#d-apply").textContent = creating ? TEXT.addToBoard : TEXT.doneAction;
-  paintDrawer();
-  openPanel("#drawer");
-}
-function paintDrawer() {
-  const type = draftComponent.presentation;
-  document.querySelectorAll("#types button").forEach(function (button) {
-    button.classList.toggle("on", button.dataset.type === type);
-    button.onclick = function () {
-      const before = draftComponent.presentation;
-      if (button.dataset.type === before) return;
-      const conversations = isConversationList(draftComponent);
-      draftComponent.presentation = button.dataset.type;
-      if (button.dataset.type === "list") pickList(draftComponent, draftComponent.table || LIST_TABLE, draftComponent.view_id);
-      else if (before === "list" && conversations && !draftComponent.view_id) delete draftComponent.table;
-      else if (before === "list") draftComponent.count_all = true;
-      sanitize(draftComponent);
-      paintDrawer();
-    };
-  });
-  const isList = type === "list";
-  const fromTable = Boolean(draftComponent.table) && !isList;
-  $("#f-origin").hidden = isList;
-  document.querySelectorAll("#d-origin button").forEach(function (button) {
-    button.classList.toggle("on", (button.dataset.v === "table") === fromTable);
-    button.onclick = function () {
-      if ((button.dataset.v === "table") === fromTable) return;
-      if (fromTable) {
-        const fresh = { id: draftComponent.id, title: "", dataset: "work_runs", measure: "run_count", presentation: type };
-        draftComponent = fresh;
-      } else {
-        draftComponent.title = "";
-        pickTable(draftComponent, "work_runs");
-      }
-      sanitize(draftComponent);
-      paintDrawer();
-    };
-  });
-  document.querySelector('#types [data-type="list"]').hidden = false;
-  $("#f-table").hidden = !fromTable && !isList;
-  if (fromTable) {
-    ["measure", "mode", "split", "grain", "list", "lsource", "lfields", "lsort", "lrange", "litem", "lrun"].forEach(function (name) { $("#f-" + name).hidden = true; });
-    $("#f-title").hidden = false;
-    $("#d-title").value = draftComponent.title || "";
-    $("#d-title").placeholder = autoTitle(draftComponent);
-    paintTableDrawer();
-    schedulePreview();
-    return;
-  }
-  const groups = {};
-  MEASURES.forEach(function (row) {
-    if (type === "pie" && !row[3]) return;
-    (groups[row[2]] = groups[row[2]] || []).push(row);
-  });
-  const multi = type === "bar" || type === "line" || (type === "table" && !draftComponent.list_records);
-  $("#d-measure").hidden = multi;
-  $("#d-measures").hidden = !multi;
-  $("#d-measure-hint").hidden = !multi;
-  $("#d-measure-hint").textContent = type === "table" ? "可以多选，每个指标一列" : "同一类才能一起选";
-  if (multi) paintMeasureChecks(groups);
-  else {
-    $("#d-measure").innerHTML = Object.keys(groups).map(function (dataset) {
-      return '<optgroup label="' + DATASET_LABEL[dataset] + '">' + groups[dataset].map(function (row) {
-        return '<option value="' + row[0] + '">' + row[1] + "</option>";
-      }).join("") + "</optgroup>";
-    }).join("");
-    $("#d-measure").value = draftComponent.measure;
-  }
-  const dims = DIMS[draftComponent.dataset] || [];
-  $("#d-split").innerHTML = (type === "line" ? '<option value="">不拆分（一条线）</option>' : "") + dims.map(function (dim) {
-    return '<option value="' + dim[0] + '">' + dim[1] + "</option>";
-  }).join("");
-  $("#d-split").value = draftComponent.split || "";
-  $("#d-list").checked = draftComponent.list_records === true;
-  $("#d-title").value = draftComponent.title || "";
-  $("#d-title").placeholder = labelOf(draftComponent.measure);
-  $("#f-measure").hidden = isList;
-  $("#f-mode").hidden = type !== "bar";
-  $("#f-split").hidden = isList || type === "number" || (type === "bar" && !draftComponent.split) || (type === "table" && draftComponent.list_records);
-  $("#f-grain").hidden = !(type === "line" || (type === "bar" && !draftComponent.split));
-  $("#f-list").hidden = type !== "table";
-  const conversations = isList && isConversationList(draftComponent);
-  $("#f-title").hidden = conversations;
-  $("#f-lsource").hidden = !conversations;
-  $("#f-lfields").hidden = !conversations || Boolean(draftComponent.view_id);
-  $("#f-lsort").hidden = !conversations || Boolean(draftComponent.view_id);
-  $("#f-lrange").hidden = !conversations;
-  $("#f-litem").hidden = !conversations;
-  $("#f-lrun").hidden = !conversations;
-  if (type === "line" && (draftComponent.measures || []).length) $("#f-split").hidden = true;
-  if (isList) {
-    paintListDrawer();
-    if (!conversations) $("#d-title").placeholder = listHeading(Object.assign({}, draftComponent, { title: "" }));
-  }
-  if (conversations) {
-    paintSources();
-    paintPills("#d-litem", labeledChoices(ITEM_FILTERS, "noneItem"), "item_statuses");
-    paintPills("#d-lrun", labeledChoices(RUN_FILTERS, "noneRun"), "run_statuses");
-    $("#d-lrange").checked = draftComponent.in_range === true;
-    $("#d-lunreplied").checked = draftComponent.unreplied_only === true;
-    paintFields();
-    paintSort();
-  }
-  document.querySelectorAll("#d-mode button").forEach(function (button) {
-    button.classList.toggle("on", button.dataset.v === (draftComponent.split ? "split" : "grain"));
-  });
-  document.querySelectorAll("#d-grain button").forEach(function (button) {
-    button.classList.toggle("on", button.dataset.v === (draftComponent.grain || "day"));
-  });
-  schedulePreview();
-}
 function sanitize(component) {
-  if (component.presentation === "list" && !isConversationList(component)) return sanitizeRecordList(component);
-  if (component.presentation === "list") Object.assign(component, listModel(component));
-  else if (component.table) return sanitizeTable(component);
+  if (!isConversationList(component)) return sanitizeRecordList(component);
+  Object.assign(component, listModel(component));
   if (component.presentation === "list") {
     component.dataset = "conversations";
     component.measure = LIST_MEASURE;
@@ -2557,137 +2405,7 @@ function sanitize(component) {
     }
     return;
   }
-  if (component.measure === LIST_MEASURE) component.measure = "run_count";
-  delete component.sort; delete component.source; delete component.columns; delete component.base_columns; delete component.base_columns_rev; delete component.page_size; delete component.in_range;
-  delete component.unreplied_only; delete component.item_statuses; delete component.run_statuses; delete component.attribute_filters; delete component.sort_dir;
-  delete component.column_widths; delete component.frozen_columns; delete component.frozen_columns_rev; delete component.table_fields; delete component.other_attrs; delete component._model;
-  delete component.view_id; delete component.time_field; delete component.filter;
-  if (component.presentation === "bar" || component.presentation === "line" || (component.presentation === "table" && !component.list_records)) {
-    const allowed = comparableWith(component);
-    const seen = {};
-    component.measures = (component.measures || []).filter(function (key) {
-      if (allowed.indexOf(key) < 0 || key === component.measure || seen[key]) return false;
-      seen[key] = true;
-      return true;
-    }).slice(0, component.presentation === "table" ? allowed.length : 3);
-    if (!component.measures.length) delete component.measures;
-    if (component.presentation === "line" && component.measures) delete component.split;
-  } else {
-    delete component.measures;
-  }
-  component.dataset = datasetOf(component.measure);
-  const dims = DIMS[component.dataset];
-  const validSplit = dims.some(function (dim) { return dim[0] === component.split; });
-  if (!validSplit) delete component.split;
-  if (component.presentation === "pie" && !additive(component.measure)) {
-    component.measure = component.dataset === "conversations" ? "unanswered_count" : "run_count";
-    component.dataset = datasetOf(component.measure);
-  }
-  if (component.presentation === "number") { delete component.split; delete component.grain; delete component.list_records; }
-  if (component.presentation === "pie") {
-    delete component.grain; delete component.list_records;
-    if (!component.split) component.split = DIMS[component.dataset][0][0];
-  }
-  if (component.presentation === "bar") {
-    delete component.list_records;
-    if (component.split) delete component.grain;
-    else if (!component.grain) component.grain = "day";
-  }
-  if (component.presentation === "line") {
-    delete component.list_records;
-    if (!component.grain) component.grain = "day";
-  }
-  if (component.presentation === "table") {
-    delete component.grain;
-    if (component.list_records) delete component.split;
-    else if (!component.split) component.split = DIMS[component.dataset][0][0];
-  }
 }
-function schedulePreview() {
-  clearTimeout(previewTimer);
-  previewTimer = setTimeout(async function () {
-    const component = storedList(JSON.parse(JSON.stringify(draftComponent)));
-    dropUnfinished(component);
-    if (component.presentation !== "list") component.title = component.title || autoTitle(component);
-    const board = draft();
-    board.components = [component];
-    board.layout = [{ component_id: component.id, x: 0, y: 0, w: 12, h: 4 }];
-    const result = await api("/api/query", "POST", board);
-    const data = result.error ? { error: result.error } : ((result.components || [])[0] || {}).result || {};
-    $("#preview").style.height = component.presentation === "list" ? "320px" : "";
-    $("#preview").innerHTML = cardHtml(listModel(component), data, false);
-  }, 200);
-}
-function compareTitle(component) {
-  const names = [component.measure].concat(component.measures || []).map(labelOf);
-  return names.length > 4 ? names.slice(0, 3).join(" · ") + " 等 " + names.length + " 项" : names.join(" · ");
-}
-function chosenMeasures() {
-  return [draftComponent.measure].concat(draftComponent.measures || []);
-}
-function paintMeasureChecks(groups) {
-  const chosen = chosenMeasures();
-  const box = $("#d-measures");
-  box.innerHTML = Object.keys(groups).map(function (dataset) {
-    return '<div class="group">' + DATASET_LABEL[dataset] + "</div>" + groups[dataset].map(function (row) {
-      return '<label class="toggle"><input type="checkbox" data-measure="' + row[0] + '"' +
-        (chosen.indexOf(row[0]) >= 0 ? " checked" : "") + ">" + esc(row[1]) + "</label>";
-    }).join("");
-  }).join("");
-  box.querySelectorAll("input").forEach(function (input) {
-    input.onchange = function () {
-      const before = compareTitle(draftComponent);
-      const key = input.dataset.measure;
-      const current = chosenMeasures();
-      let next;
-      if (input.checked && comparableWith(draftComponent).indexOf(key) < 0) next = [key];
-      else next = MEASURES.map(function (row) { return row[0]; }).filter(function (measure) {
-        if (measure === key) return input.checked;
-        return current.indexOf(measure) >= 0;
-      });
-      if (!next.length) {
-        input.checked = true;
-        return;
-      }
-      const single = labelOf(draftComponent.measure);
-      draftComponent.measure = next[0];
-      if (next.length > 1) draftComponent.measures = next.slice(1);
-      else delete draftComponent.measures;
-      if (!draftComponent.title || draftComponent.title === single || draftComponent.title === before) {
-        draftComponent.title = next.length > 1 ? compareTitle(draftComponent) : "";
-      }
-      sanitize(draftComponent);
-      paintDrawer();
-    };
-  });
-}
-$("#d-measure").onchange = function (event) {
-  const previousLabel = labelOf(draftComponent.measure);
-  draftComponent.measure = event.target.value;
-  if (draftComponent.title === previousLabel) draftComponent.title = "";
-  sanitize(draftComponent);
-  paintDrawer();
-};
-document.querySelectorAll("#d-mode button").forEach(function (button) {
-  button.onclick = function () {
-    if (button.dataset.v === "split") { draftComponent.split = DIMS[draftComponent.dataset][0][0]; delete draftComponent.grain; }
-    else { delete draftComponent.split; draftComponent.grain = "day"; }
-    paintDrawer();
-  };
-});
-document.querySelectorAll("#d-grain button").forEach(function (button) {
-  button.onclick = function () { draftComponent.grain = button.dataset.v; paintDrawer(); };
-});
-$("#d-split").onchange = function (event) {
-  if (event.target.value) draftComponent.split = event.target.value;
-  else delete draftComponent.split;
-  paintDrawer();
-};
-$("#d-list").onchange = function (event) {
-  draftComponent.list_records = event.target.checked;
-  sanitize(draftComponent);
-  paintDrawer();
-};
 let sources = null;
 async function paintSources() {
   const select = $("#d-lsource");
@@ -2769,9 +2487,8 @@ async function paintFields() {
     // A helper that is already shown stays in sight.
     const tucked = choices.filter(function (field) { return field.helper && picked.indexOf(field.id) < 0; });
     html += '<div class="group">会话表的字段</div>' + boxes(choices.filter(function (field) { return tucked.indexOf(field) < 0; })) +
-      (tucked.length ? '<details class="tucked"><summary>中间字段（' + tucked.length + "）</summary>" + boxes(tucked) + "</details>" : "") + '<div><button class="text-link" style="margin:0" data-open-table type="button">打开「会话」表，添加查找引用或公式</button></div>';
+      (tucked.length ? '<details class="tucked"><summary>中间字段（' + tucked.length + "）</summary>" + boxes(tucked) + "</details>" : "");
     box.innerHTML = html;
-    box.querySelector("[data-open-table]").onclick = function () { openTables(LIST_TABLE); };
     box.querySelectorAll("input[data-table-field]").forEach(function (input) {
       input.onchange = function () {
         const id = input.dataset.tableField;
@@ -2888,36 +2605,7 @@ $("#d-lrange").onchange = function (event) {
   else delete draftComponent.in_range;
   schedulePreview();
 };
-$("#d-title").oninput = function (event) { draftComponent.title = event.target.value; schedulePreview(); };
-$("#d-delete").onclick = function () {
-  closePanels();
-  removeComponent(draftComponent);
-};
-$("#d-apply").onclick = function () {
-  // Conversation lists are headed by their channel. A title they were saved with is left as it is.
-  if (isConversationList(draftComponent)) draftComponent.title = draftComponent.title || "";
-  else if (draftComponent.presentation === "list") draftComponent.title = $("#d-title").value.trim();
-  else draftComponent.title = $("#d-title").value.trim() || (draftComponent.table ? "" : autoTitle(draftComponent));
-  sanitize(draftComponent);
-  dropUnfinished(draftComponent);
-  draftComponent = storedList(draftComponent);
-  resetListPage(draftComponent.id);
-  delete viewEdits[listKey(draftComponent.id)];
-  if (creating) {
-    const list = draftComponent.presentation === "list";
-    const w = draftComponent.presentation === "number" ? 3 : list ? 12 : 6;
-    const h = draftComponent.presentation === "number" ? 2 : list ? 8 : 5;
-    const slot = freeSlot(w, h);
-    current.components.push(draftComponent);
-    current.layout.push({ component_id: draftComponent.id, x: slot.x, y: slot.y, w: w, h: h });
-  } else {
-    current.components = current.components.map(function (item) { return item.id === draftComponent.id ? draftComponent : item; });
-  }
-  closePanels();
-  persist();
-  query();
-};
-
+${builderScript}
 async function openDetail(component, key, seriesKey, label) {
   const body = await api("/api/detail", "POST", Object.assign({ component_id: component.id, key: key, series_key: seriesKey }, draft()));
   $("#sheet-title").textContent = (component.title || autoTitle(component)) + (key && key !== "all" ? " · " + (label || axisLabel(key === "other" ? "其他" : key, locale)) : "");
@@ -2954,7 +2642,6 @@ function paintMenu() {
   const items = [
     '<button type="button" data-m="rename">' + ICON.rename + TEXT.rename + "</button>",
     '<button type="button" data-m="copy">' + ICON.copy + TEXT.copyBoard + "</button>",
-    '<button type="button" data-m="tables">' + ICON.table + TEXT.tables + "</button>",
     '<button type="button" data-m="template">' + ICON.plus + TEXT.fromTemplate + "</button>"
   ];
   if (current.builtin) items.push('<button type="button" data-m="reset">' + ICON.reset + TEXT.resetLayout + "</button>");
@@ -2968,7 +2655,6 @@ async function menuAction(action) {
   if (action === "rename") return startRename(current.id);
   if (action === "delete" && !deleteArmed) { deleteArmed = true; paintMenu(); return; }
   closeMenu();
-  if (action === "tables") return openTables("");
   if (action === "template") return openWizard("templates");
   if (action === "copy") {
     const copied = await api("/api/boards/" + encodeURIComponent(current.id) + "/copy", "POST");
@@ -3011,16 +2697,14 @@ document.addEventListener("keydown", function (event) {
   if (event.key !== "Escape" || document.querySelector(".apop")) return;
   if (document.querySelector(".task")) { document.querySelector(".task").remove(); return; }
   if ($("#wizard").classList.contains("on")) { closeWizard(); return; }
-  if (viewDraft && $("#tables").classList.contains("on")) { leaveView(closeViewEditor); return; }
-  if (!$("#t-field").hidden && $("#tables").classList.contains("on")) { $("#tf-close").click(); return; }
-  if ($("#tables").classList.contains("on")) { closeTables(); return; }
+  if (inData() && !$("#t-field").hidden && !$("#drawer").classList.contains("on")) { $("#tf-close").click(); return; }
   closeMenu();
   closePanels();
 });
 
 $("#add").onclick = function () { openDrawer(null); };
 document.addEventListener("pointerdown", function (event) {
-  if (event.target.closest(".apop, .afilter, .hmenu, .gfilter, [data-cell]")) return;
+  if (event.target.closest(".apop, .afilter, .hmenu, .gfilter, [data-cell], [data-pop]")) return;
   closeFilterPopovers();
 });
 document.addEventListener("keydown", function (event) {

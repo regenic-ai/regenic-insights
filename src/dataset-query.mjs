@@ -1,6 +1,6 @@
 import { createHash } from "node:crypto";
 import { ATTRIBUTE_WITHIN, FAILED_NOTE } from "./catalog.mjs";
-import { fieldType } from "./compute.mjs";
+import { fieldType, isUnnamed } from "./compute.mjs";
 import { choiceName, fieldName } from "./datasets.mjs";
 import { allOf, cleanFilters, conditionsOf, emptyFilters } from "./filters.mjs";
 import { MEASURE_TIME } from "./measure-table.mjs";
@@ -81,6 +81,7 @@ function planOf(engine, request, { viewOf = () => null, locale = "zh", preview =
   return {
     request, view, table, time, measures, dimensions, filters, ignored, locale,
     missing_fields: view?.missing_fields ?? [],
+    search: searchOf(engine, table, request, view),
     sorts: sortsOf(request, view),
     limit: whole(request.limit, 1, preview ? PREVIEW_ROWS : MAX_LIMIT, Math.min(view?.page_size ?? DETAIL_ROWS, preview ? PREVIEW_ROWS : MAX_LIMIT)),
     offset: whole(request.offset, 0, Infinity, 0),
@@ -145,15 +146,31 @@ function sortsOf(request, view) {
   return [{ field_id: field, direction }];
 }
 
+/** Text looked for in the columns on screen, so every hit can be seen in its row. */
+function searchOf(engine, table, request, view) {
+  if (request.search == null) return null;
+  if (typeof request.search !== "string") throw invalid("搜索内容不合法");
+  const text = request.search.trim().toLowerCase().slice(0, 100);
+  if (!text) return null;
+  const ids = request.columns ? listOf(request.columns, 40, "显示的列") : view?.columns ?? table.fields.filter((field) => !field.helper).slice(0, DEFAULT_COLUMNS).map((field) => field.id);
+  return { text, columns: ids.filter((id) => table.byId.has(id)) };
+}
+
 /** Records one measure counts: its own definition, the request's filters, then the time range. */
 function rowsOf(engine, plan, measure) {
-  const { time, table, filters } = plan;
-  return selectTableRows(engine, {
+  const { time, table, filters, search } = plan;
+  const { rows } = selectTableRows(engine, {
     table: table.id,
     filters,
     ...(measure?.spec.filter ? { filter: { conjunction: "and", conditions: measure.spec.filter } } : {}),
     time_field: measure?.spec.time_field === "" || !time ? "" : time.field,
-  }, {}, time).rows;
+  }, {}, time);
+  if (!search) return rows;
+  const shown = (row, id) => {
+    const cell = engine.cell(table.id, row, id);
+    return choiceName(table.byId.get(id), cell?.value, plan.locale) ?? cell?.text ?? (cell?.number == null ? "" : String(cell.number));
+  };
+  return rows.filter((row) => search.columns.some((id) => shown(row, id).toLowerCase().includes(search.text)));
 }
 
 /** Groups every measure over the same keys, so a day with runs but no failures still gets both numbers. */
@@ -254,11 +271,15 @@ function listRecords(engine, plan, options) {
   const sorts = plan.sorts.map((sort) => ({ ...sort, field_id: engine.field(table.id, sort.field_id).id }));
   const cell = (row, id) => {
     const found = engine.cell(table.id, row, id);
+    if (isUnnamed(engine, table, row, id, found)) return { ...found, unnamed: true };
+    // Tables people made are edited in place, and an editor starts from what is stored.
+    const stored = table.system || ["formula", "lookup"].includes(table.byId.get(id).type) ? null : row.raw[id];
+    if (found && !found.error && found.number == null && stored != null) return { ...found, value: stored };
     return found?.value == null ? found : { ...found, text: choiceName(table.byId.get(id), found.value, locale) ?? found.text };
   };
   let page;
   let total;
-  if (!sorts.length && !plan.time && !plan.filters.items.length) {
+  if (!sorts.length && !plan.time && !plan.filters.items.length && !plan.search) {
     // Nothing to compare, so only the rows of this page are read.
     ({ rows: page, total } = engine.page(table.id, plan.offset, plan.limit));
   } else {

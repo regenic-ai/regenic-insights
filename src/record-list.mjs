@@ -1,5 +1,5 @@
 import { LIST_ITEM_STATUSES, LIST_RUN_FIELDS, LIST_RUN_STATUSES, LIST_TABLE } from "./catalog.mjs";
-import { BOARD_FILTERS, fieldType, matches } from "./compute.mjs";
+import { BOARD_FILTERS, fieldType, isUnnamed, matches } from "./compute.mjs";
 import { CellError, isBlank, LinkValue, order, SelectValue, toText } from "./formula.mjs";
 import { testFilters } from "./filters.mjs";
 import { addDays, BoardError, isoDate, pageStart, relativeDays, utcFromZoned } from "./shared.mjs";
@@ -412,7 +412,7 @@ function genericRow(engine, table, row, columns) {
     record_id: recordId,
     ...(thread ? { thread_id: thread } : {}),
     label,
-    cells: Object.fromEntries(columns.map((id) => [id, engine.cell(table.id, row, id)])),
+    cells: Object.fromEntries(columns.map((id) => [id, listCell(engine, table, row, id)])),
   };
 }
 
@@ -433,7 +433,7 @@ export function queryRecordList(engine, component, filter, range, offset, filter
   const columns = view.columns?.length ? view.columns : table.id === LIST_TABLE ? CONVERSATION_LIST_COLUMNS : [table.primary.id, table.time].filter(Boolean);
   const drawn = page.map((row) => {
     const base = table.id === LIST_TABLE ? conversationRow(engine, row) : genericRow(engine, table, row, columns);
-    const cells = Object.fromEntries(columns.filter((id) => table.byId.has(id)).map((id) => [id, row.state && Object.hasOwn(row.state, id) ? stateCell(row.state[id]) : engine.cell(table.id, row, id)]));
+    const cells = Object.fromEntries(columns.filter((id) => table.byId.has(id)).map((id) => [id, row.state && Object.hasOwn(row.state, id) ? stateCell(row.state[id]) : listCell(engine, table, row, id)]));
     return { ...base, cells };
   });
   return {
@@ -455,6 +455,11 @@ export function queryRecordList(engine, component, filter, range, offset, filter
       return field ? { id, name: field.name, ...(fieldType(engine.schema, table.id, id) === "number" ? { numeric: true } : {}), ...(field.format ? { format: field.format } : {}) } : { id, name: lost ? `${lost}（已删除）` : "字段已不存在" };
     }) } : {}),
   };
+}
+
+function listCell(engine, table, row, id) {
+  const cell = engine.cell(table.id, row, id);
+  return isUnnamed(engine, table, row, id, cell) ? { ...cell, unnamed: true } : cell;
 }
 
 function stateCell(value) {

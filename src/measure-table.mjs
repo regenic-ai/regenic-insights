@@ -3,7 +3,8 @@ import { BoardError } from "./shared.mjs";
 import { locateTableRows, queryTableComponent } from "./table-query.mjs";
 
 export const MEASURE_TIME = { work_runs: "created_at", conversations: "first_inbound_at", messages: "occurred_at" };
-const SPLIT = { source: "channel" };
+/** Splits that are not named after their field. */
+export const SPLIT = { source: "channel" };
 
 /** How each built-in measure reads its table. Boards, the measure catalog and the dataset query all start from here. */
 export const MEASURE_SPEC = {

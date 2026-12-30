@@ -3,43 +3,13 @@
  * They are raw strings: write patterns as in plain JavaScript, and avoid backticks.
  */
 export const catalogCss = String.raw`
-  .tnav .item { display: flex; align-items: baseline; gap: 8px; }
-  .tnav .item span { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; }
-  .tnav .item small { color: var(--muted); font-size: 11px; font-weight: 400; font-variant-numeric: tabular-nums; }
-  .thead1 .seg { margin-left: 8px; }
-  .thead1 .seg small { margin-left: 4px; color: var(--muted); font-size: 11px; }
-  .tnote .facts { display: inline-flex; flex-wrap: wrap; gap: 2px 14px; }
-  .tnote .late { color: #c27c00; }
-  .fgrid td { height: 40px; }
-  .fgrid td b { font-weight: 500; }
-  .fgrid .yes { color: var(--good); }
-  .fgrid .no { color: var(--muted); }
-  .fgrid tr.off td { color: var(--muted); }
-  .fgrid .why { display: block; color: var(--bad); font-size: 11.5px; }
-  .fsearch { position: sticky; left: 0; padding: 10px 12px; border-bottom: 1px solid var(--line); }
-  .fsearch input { width: min(260px, 100%); }
-  .vlist { display: flex; flex-direction: column; }
-  .vitem { display: flex; align-items: center; gap: 14px; padding: 14px 16px; border-bottom: 1px solid var(--line); }
-  .vitem > div { flex: 1; min-width: 0; }
-  .vitem b { font-weight: 600; }
-  .vitem p { margin: 3px 0 0; color: var(--ink-2); font-size: 12px; line-height: 1.6; }
-  .vitem .bad { color: var(--bad); }
   .vempty { display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 10px; min-height: 260px; padding: 24px; text-align: center; color: var(--muted); }
   .vempty h4 { margin: 0; color: var(--ink); font-size: 14px; font-weight: 600; }
   .vempty p { max-width: 380px; margin: 0; line-height: 1.6; }
-  .vcol { display: flex; align-items: center; gap: 2px; height: 32px; padding: 0 4px 0 10px; margin-bottom: 4px; border: 1px solid var(--line); border-radius: 8px; }
-  .vcol span { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-  .vcol.lost span { color: var(--bad); }
-  .vcol button { width: 24px; height: 24px; display: grid; place-items: center; border-radius: 6px; color: var(--muted); }
-  .vcol button:hover:not(:disabled) { background: var(--hover); color: var(--ink); }
-  .vcol button:disabled { opacity: .3; cursor: default; }
-  .vcol svg { width: 13px; height: 13px; }
   .vgroup { padding: 10px 10px 8px; margin-bottom: 8px; border: 1px dashed var(--line-2); border-radius: 10px; }
   .vlinks { display: flex; gap: 14px; }
   .vsplit { display: flex; align-items: center; gap: 6px; flex: 1; }
   .vsplit .text { padding: 0 6px; }
-  .conflict { padding: 10px 12px; margin-bottom: 14px; border-radius: 9px; background: rgba(230, 150, 20, .12); line-height: 1.6; }
-  .conflict div { display: flex; gap: 8px; margin-top: 8px; }
   .picked { margin: 8px 0 0; color: var(--muted); font-size: 12px; line-height: 1.6; }
 
   .wizard { position: fixed; inset: 0; z-index: 12; display: grid; place-items: center; padding: 24px; background: var(--scrim); visibility: hidden; opacity: 0; transition: opacity .15s, visibility 0s .15s; }
@@ -98,16 +68,6 @@ export const catalogCss = String.raw`
   .notice div { flex: 1; }
   .notice button { color: var(--accent); font-weight: 600; }
   @media (max-width: 760px) {
-    .tables { flex-direction: column; }
-    .tnav { width: auto; max-height: 34vh; padding: 12px 10px 8px; border-right: 0; border-bottom: 1px solid var(--line); }
-    .tnav h2 { margin-bottom: 4px; }
-    .tmain { min-height: 0; padding: 12px 14px; }
-    .thead1 { flex-wrap: wrap; }
-    .thead1 .seg { margin-left: 0; }
-    .tfield { position: fixed; inset: 0; z-index: 1; width: auto; }
-    .tnav .item, .tnav .cap { flex-shrink: 0; }
-    .vitem { flex-wrap: wrap; gap: 10px; }
-    .vitem > div { flex: 1 0 100%; }
     .wizard { padding: 0; }
     .wbox { height: 100%; border-radius: 0; }
     .whead { flex-wrap: wrap; padding: 14px 16px; }
@@ -134,13 +94,10 @@ export const catalogScript = String.raw`
 let DATASETS = [];
 let FRESHNESS = null;
 let VIEWS = [];
-let tableTab = "data";
-/** Fields of the open dataset, with what each can be used for. */
+/** Fields, metrics and suggestions of each dataset opened so far, by id. */
+let DETAILS = {};
+/** The dataset whose conditions are being edited. */
 let datasetDetail = null;
-let viewDraft = null;
-let viewStart = "";
-let viewTimer = null;
-let viewTicket = 0;
 let viewNodes = [];
 
 function say(key, values) {
@@ -171,85 +128,16 @@ function freshText(freshness) {
   return say("freshReady", { time: clock(freshness.updated_at) });
 }
 
-/* ---------- the dataset screen ---------- */
-
-function tabsHtml() {
-  const table = tableOf(openTable);
-  const views = VIEWS.filter(function (view) { return view.dataset_id === openTable; }).length;
-  const tabs = [["data", TEXT.tabData, ""], ["fields", TEXT.tabFields, table.fields.length], ["views", TEXT.tabViews, views || ""]];
-  return '<div class="seg" role="tablist" id="t-tabs">' + tabs.map(function (tab) {
-    const on = tab[0] === tableTab;
-    return '<button type="button" role="tab" aria-selected="' + on + '" data-tab="' + tab[0] + '"' + (on ? ' class="on"' : "") + ">" + esc(tab[1]) + (tab[2] === "" ? "" : "<small>" + tab[2] + "</small>") + "</button>";
-  }).join("") + "</div>";
-}
-function bindTabs() {
-  $("#t-tabs").querySelectorAll("button").forEach(function (button) {
-    button.onclick = function () { leaveView(function () { openTab(button.dataset.tab); }); };
-  });
-  $("#t-add-view").onclick = function () { leaveView(function () { openViewEditor(null); }); };
-}
-function openTab(tab) {
-  tableTab = tab;
-  fieldDraft = null;
-  viewDraft = null;
-  $("#t-field").hidden = true;
-  $("#t-grid").innerHTML = "";
-  paintTables();
-  return loadTab();
-}
-function loadTab() {
-  $("#t-grid").classList.toggle("fgrid", tableTab === "fields");
-  if (tableTab === "data") return loadRows();
-  // An answer for the rows that is still on its way must not replace this tab.
-  tableTicket += 1;
-  $("#t-page").innerHTML = "";
-  return tableTab === "fields" ? loadFields() : paintViews();
-}
-function paintDatasetNote() {
-  const table = tableOf(openTable);
-  const info = datasetInfo(openTable);
-  if (!info) { $("#t-note").hidden = true; return; }
-  const facts = [say("recordCount", { n: info.records.toLocaleString(locale) }), freshText(info.freshness)];
-  if (table.system && FRESHNESS && FRESHNESS.history_from) facts.push(say("historyFrom", { time: clock(FRESHNESS.history_from) }));
-  if (table.system) facts.push(TEXT.systemReadonly);
-  $("#t-note").hidden = false;
-  $("#t-note").innerHTML = esc(info.description) + '<br><span class="facts">' + facts.filter(Boolean).map(function (fact, index) {
-    return "<span" + (index === 1 && info.freshness && info.freshness.state === "delayed" ? ' class="late"' : "") + ">" + esc(fact) + "</span>";
-  }).join("") + "</span>";
-}
 async function loadDetail(id) {
   const result = await api(localized("/api/datasets/" + encodeURIComponent(id)));
   if (result.error) { toast(result.error); return null; }
-  return result;
+  return (DETAILS[id] = result);
 }
-async function loadFields() {
-  const id = openTable;
-  const detail = await loadDetail(id);
-  if (!detail || openTable !== id || tableTab !== "fields") return;
-  datasetDetail = detail;
-  const mark = function (on) { return on ? '<span class="yes">' + esc(TEXT.yes) + "</span>" : '<span class="no">' + esc(TEXT.no) + "</span>"; };
-  const head = [TEXT.fieldName, TEXT.fieldType, TEXT.fieldRole, TEXT.fieldNullable, TEXT.fieldEditable, TEXT.fieldFilter, TEXT.fieldGroup, TEXT.fieldSum, TEXT.fieldSource];
-  const rows = detail.fields.map(function (field) {
-    const own = field.source !== "regenic";
-    const name = own ? '<button type="button" class="addlink" style="font-size:13px" data-edit="' + esc(field.id) + '" title="' + esc(TEXT.editField) + '">' + esc(field.name) + "</button>" : "<b>" + esc(field.name) + "</b>";
-    const type = (TEXT["type_" + field.type] || field.type) + (field.type === "formula" && field.value_type !== "unknown" ? " · " + (TEXT["type_" + field.value_type] || field.value_type) : "");
-    return '<tr data-find="' + esc(field.name.toLowerCase()) + '"' + (field.unavailable ? ' class="off"' : "") + "><td>" + name + (field.unavailable ? '<span class="why">' + esc(field.unavailable) + "</span>" : "") + "</td><td>" + esc(type) + "</td><td>" + esc(TEXT["role_" + field.role] || field.role) + "</td><td>" +
-      [field.nullable, field.editable, field.filterable, field.groupable, field.aggregatable].map(mark).join("</td><td>") + "</td><td>" + esc(own ? field.helper ? TEXT.sourceHelper : TEXT.sourceOwn : "Regenic") + "</td></tr>";
-  }).join("");
-  $("#t-grid").innerHTML = (detail.fields.length > 12 ? '<div class="fsearch"><input class="text" type="search" id="t-find" placeholder="' + esc(TEXT.findField) + '" aria-label="' + esc(TEXT.findField) + '"></div>' : "") +
-    "<table><thead><tr>" + head.map(function (name) { return "<th>" + esc(name) + "</th>"; }).join("") + "</tr></thead><tbody>" + rows + "</tbody></table>";
-  if ($("#t-find")) $("#t-find").oninput = function () {
-    const text = $("#t-find").value.trim().toLowerCase();
-    $("#t-grid").querySelectorAll("[data-find]").forEach(function (row) { row.hidden = Boolean(text) && row.dataset.find.indexOf(text) < 0; });
-  };
-  $("#t-grid").querySelectorAll("[data-edit]").forEach(function (button) { button.onclick = function () { editField(fieldOf(id, button.dataset.edit)); }; });
-}
-
-/* ---------- saved views ---------- */
+/* ---------- conditions ---------- */
 
 function fieldName(id, lost) {
-  const field = ((datasetDetail && datasetDetail.id === openTable ? datasetDetail.fields : (tableOf(openTable) || {}).fields) || []).filter(function (item) { return item.id === id; })[0];
-  return field ? field.name : lost || lostName(openTable + "/" + id, TEXT.fieldWord);
+  const field = ((datasetDetail || {}).fields || []).filter(function (item) { return item.id === id; })[0];
+  return field ? field.name : lost || lostName(((datasetDetail || {}).id || "") + "/" + id, TEXT.fieldWord);
 }
 function describeCondition(item) {
   if (item.items) return "（" + describeGroup(item) + "）";
@@ -263,86 +151,6 @@ function shownValue(id, value) {
   const found = field && choicesOf(field).filter(function (choice) { return choice.value === value; })[0];
   return found ? found.label : String(value);
 }
-async function paintViews() {
-  const id = openTable;
-  if (!datasetDetail || datasetDetail.id !== id) datasetDetail = await loadDetail(id);
-  if (openTable !== id || tableTab !== "views" || viewDraft) return;
-  const list = VIEWS.filter(function (view) { return view.dataset_id === id; });
-  $("#t-page").innerHTML = "";
-  if (!list.length) {
-    $("#t-grid").innerHTML = '<div class="vempty"><h4>' + esc(TEXT.noViews) + "</h4><p>" + esc(TEXT.noViewsHint) + '</p><button class="btn primary" type="button" id="v-first">' + ICON.plus + "<span>" + esc(TEXT.newView) + "</span></button></div>";
-    $("#v-first").onclick = function () { openViewEditor(null); };
-    return;
-  }
-  $("#t-grid").innerHTML = '<div class="vlist">' + list.map(function (view) {
-    const lost = view.missing_fields || [];
-    const parts = [say("viewColumns", { n: view.columns.length })];
-    if (view.sorts.length) parts.push(TEXT.sort + "：" + view.sorts.map(function (sort) { return fieldName(sort.field_id) + (sort.direction === "asc" ? " ↑" : " ↓"); }).join("、"));
-    return '<div class="vitem" data-view="' + esc(view.id) + '"><div><b>' + esc(view.name) + "</b><p>" + esc(parts.join(" · ")) + (view.filters.items.length ? "<br>" + esc(TEXT.filterWord + "：" + describeGroup(view.filters)) : "") + "</p>" +
-      (lost.length ? '<p class="bad">' + esc(say("viewLost", { names: lost.map(function (field) { return field.name || field.id; }).join("、") })) + "</p>" : "") + "</div>" +
-      '<button class="btn plain" type="button" data-use>' + esc(TEXT.viewToBoard) + '</button><button class="btn plain" type="button" data-change>' + esc(TEXT.editWord) + '</button><button class="btn danger" type="button" data-drop>' + esc(TEXT.deleteWord) + "</button></div>";
-  }).join("") + "</div>";
-  $("#t-grid").querySelectorAll("[data-view]").forEach(function (row) {
-    const view = viewOf(row.dataset.view);
-    row.querySelector("[data-change]").onclick = function () { openViewEditor(view); };
-    row.querySelector("[data-drop]").onclick = function () { removeView(view); };
-    row.querySelector("[data-use]").onclick = async function () {
-      await closeTables();
-      openDrawer(null, newList(view.dataset_id, view.id));
-    };
-  });
-}
-function newList(dataset, view) {
-  const component = { id: "c" + Date.now().toString(16), title: "", presentation: "list" };
-  pickList(component, dataset, view);
-  return component;
-}
-function removeView(view) {
-  confirmRemove(view.name, "/api/views/" + encodeURIComponent(view.id) + "/usage", async function () {
-    const removed = await api("/api/views/" + encodeURIComponent(view.id), "DELETE", { revision: view.revision });
-    if (removed.error) toast(removed.error);
-    tableChanged = true;
-    viewDraft = null;
-    $("#t-field").hidden = true;
-    await loadViews();
-    paintTables();
-    paintViews();
-    if (!removed.error) toast(say("viewRemoved", { name: view.name }));
-  });
-}
-/** Runs the next step right away, or asks first when a view has changes that were not saved. */
-function leaveView(next) {
-  if (!viewDraft || JSON.stringify(viewDraft) === viewStart) { viewDraft = null; return next(); }
-  const box = document.createElement("div");
-  box.className = "task";
-  box.innerHTML = '<div role="dialog" aria-modal="true"><h2>' + esc(TEXT.discardTitle) + "</h2><p>" + esc(TEXT.discardHint) + '</p><footer><button class="btn plain" type="button" data-no>' + esc(TEXT.keepEditing) + '</button><button class="btn remove" type="button" data-yes>' + esc(TEXT.discard) + "</button></footer></div>";
-  document.body.appendChild(box);
-  box.querySelector("[data-no]").onclick = function () { box.remove(); };
-  box.querySelector("[data-yes]").onclick = function () { box.remove(); viewDraft = null; next(); };
-  box.querySelector("[data-no]").focus();
-}
-function closeViewEditor() { openTab("views"); }
-async function openViewEditor(view) {
-  const id = openTable;
-  tableTab = "views";
-  if (!datasetDetail || datasetDetail.id !== id) datasetDetail = await loadDetail(id);
-  if (!datasetDetail || openTable !== id) return;
-  const usable = datasetDetail.fields.filter(function (field) { return !field.helper && !field.unavailable; });
-  viewDraft = view ? JSON.parse(JSON.stringify(view)) : {
-    dataset_id: id, name: "", kind: "table", columns: startColumns(usable),
-    filters: { logic: "and", items: [] }, sorts: [], page_size: 20
-  };
-  delete viewDraft.missing_fields;
-  viewStart = JSON.stringify(viewDraft);
-  fieldDraft = null;
-  paintTables();
-  $("#t-grid").classList.remove("fgrid");
-  $("#t-grid").innerHTML = blank(TEXT.loading);
-  $("#t-field").hidden = false;
-  paintViewForm();
-  previewView(0);
-  if (!view) $("#v-name").focus();
-}
 /** What a new view or list shows first: names, categories and times say what a record is, numbers come after. */
 function startColumns(fields) {
   const number = function (field) { return field.role ? field.role === "measure" : field.type === "number" || field.type === "formula"; };
@@ -350,11 +158,13 @@ function startColumns(fields) {
   return plain.concat(fields.filter(number)).slice(0, 6).map(function (field) { return field.id; });
 }
 function choicesOf(field) {
-  if (field.options) return field.options;
-  return field.id === "channel" ? Object.keys(SOURCE_COUNTS).sort().map(function (id) { return { value: id, label: sourceLabel(id) }; }) : [];
+  return field.options || [];
 }
-function viewOps(field) {
+/** A chart keeps plain comparisons only: its days come from the dashboard. */
+const CHART_OPS = { equals: "is", not_equals: "isNot", contains: "contains", not_contains: "doesNotContain", gt: "isGreater", gte: "isGreaterEqual", lt: "isLess", lte: "isLessEqual", is_empty: "isEmpty", is_not_empty: "isNotEmpty" };
+function viewOps(field, chart) {
   const ops = (field.operators || []).filter(function (op) { return op !== "in" || choicesOf(field).length; });
+  if (chart) return ops.filter(function (op) { return CHART_OPS[op]; });
   return field.value_type === "datetime" ? ["within"].concat(ops) : ops;
 }
 function isBare(operator) { return operator === "is_empty" || operator === "is_not_empty"; }
@@ -380,85 +190,43 @@ function conditionValue(field, item) {
   if (choices.length && (item.operator === "equals" || item.operator === "not_equals")) return '<select class="select" data-value' + label + ">" + picks([["", TEXT.choose]].concat(choices.map(function (choice) { return [choice.value, choice.label]; })), item.value == null ? "" : item.value) + "</select>";
   return input(item.value, "data-value");
 }
-function groupHtml(group, depth) {
+function groupHtml(group, depth, chart) {
   const at = viewNodes.push({ group: group }) - 1;
   const body = group.items.map(function (item, index) {
-    if (item.items) return '<div class="vgroup">' + groupHtml(item, depth + 1) + '<button type="button" class="addlink" style="color:var(--bad)" data-drop="' + (viewNodes.push({ group: group, index: index }) - 1) + '">' + esc(TEXT.dropGroup) + "</button></div>";
+    if (item.items) return '<div class="vgroup">' + groupHtml(item, depth + 1, chart) + '<button type="button" class="addlink" style="color:var(--bad)" data-drop="' + (viewNodes.push({ group: group, index: index }) - 1) + '">' + esc(TEXT.dropGroup) + "</button></div>";
     const node = viewNodes.push({ group: group, index: index }) - 1;
     const field = datasetDetail.fields.filter(function (one) { return one.id === item.field_id; })[0];
     const usable = datasetDetail.fields.filter(function (one) { return one.filterable; });
     const op = item.value && item.value.relative ? "within" : item.operator;
-    return '<div class="cbox" data-node="' + node + '"><div class="crow"><select class="select" data-field aria-label="' + esc(TEXT.fieldWord) + '">' + fieldPicks(usable.map(function (one) { return { id: one.id, name: one.name, helper: one.helper, system: one.source === "regenic" }; }), item.field_id, null, openTable) + '</select><select class="select narrow" data-op aria-label="' + esc(TEXT.operatorWord) + '">' +
-      picks((field ? viewOps(field) : [op]).map(function (one) { return [one, TEXT["op_" + one]]; }), op) + '</select><button type="button" data-drop="' + node + '" title="' + esc(TEXT.dropCondition) + '">' + ICON.close + "</button></div>" +
+    return '<div class="cbox" data-node="' + node + '"><div class="crow"><select class="select" data-field aria-label="' + esc(TEXT.fieldWord) + '">' + fieldPicks(plainFields(usable), item.field_id, null, datasetDetail.id) + '</select><select class="select narrow" data-op aria-label="' + esc(TEXT.operatorWord) + '">' +
+      picks((field ? viewOps(field, chart) : [op]).concat(field && viewOps(field, chart).indexOf(op) < 0 ? [op] : []).map(function (one) { return [one, TEXT["op_" + one]]; }), op) + '</select><button type="button" data-drop="' + node + '" title="' + esc(TEXT.dropCondition) + '">' + ICON.close + "</button></div>" +
       (isBare(item.operator) || !field ? "" : '<div class="crow">' + conditionValue(field, item) + "</div>") + "</div>";
   }).join("");
   return (group.items.length > 1 ? '<div class="crow"><select class="select" data-logic="' + at + '" aria-label="' + esc(TEXT.logicWord) + '">' + picks([["and", TEXT.matchAll], ["or", TEXT.matchAny]], group.logic) + "</select></div>" : "") + body +
-    '<div class="vlinks"><button type="button" class="addlink" data-more="' + at + '">＋ ' + esc(TEXT.addCondition) + "</button>" + (depth < 1 ? '<button type="button" class="addlink" data-nest="' + at + '">＋ ' + esc(TEXT.addGroup) + "</button>" : "") + "</div>";
+    '<div class="vlinks"><button type="button" class="addlink" data-more="' + at + '">＋ ' + esc(TEXT.addCondition) + "</button>" + (depth < 1 && !chart ? '<button type="button" class="addlink" data-nest="' + at + '">＋ ' + esc(TEXT.addGroup) + "</button>" : "") + "</div>";
 }
-function paintViewForm() {
-  const draft = viewDraft;
-  const fields = datasetDetail.fields;
-  const known = function (id) { return fields.filter(function (field) { return field.id === id; })[0]; };
-  const plain = function (list) { return list.map(function (field) { return { id: field.id, name: field.name, helper: field.helper, system: field.source === "regenic" }; }); };
-  const section = function (label, body, hint) { return '<div class="section"><div class="label">' + esc(label) + (hint ? '<span class="hint">' + esc(hint) + "</span>" : "") + "</div>" + body + "</div>"; };
-  viewNodes = [];
-  const rest = fields.filter(function (field) { return draft.columns.indexOf(field.id) < 0 && !field.unavailable; });
-  const times = fields.filter(function (field) { return field.type === "date" || field.type === "datetime"; });
-  const sortable = fields.filter(function (field) { return field.filterable; });
-  const scroll = ($("#t-field .panel-body") || {}).scrollTop || 0;
-  $("#t-field").innerHTML = '<div class="panel-head"><h2>' + esc(draft.id ? TEXT.editViewTitle : TEXT.newView) + '</h2><button class="close" id="v-close" type="button" title="' + esc(TEXT.closeWord) + '">' + ICON.close + '</button></div><div class="panel-body"><div id="v-conflict"></div>' +
-    section(TEXT.viewName, '<input class="text" id="v-name" maxlength="60" placeholder="' + esc(TEXT.viewNameHint) + '" value="' + esc(draft.name) + '">') +
-    section(TEXT.shownColumns, draft.columns.map(function (id, index) {
-      const field = known(id);
-      const name = field ? field.name : fieldName(id);
-      const button = function (action, icon, label, off) { return '<button type="button" data-' + action + '="' + index + '" title="' + esc(label) + '" aria-label="' + esc(label + " " + name) + '"' + (off ? " disabled" : "") + ">" + icon + "</button>"; };
-      return '<div class="vcol' + (field ? "" : " lost") + '"><span title="' + esc(name) + '">' + esc(name) + "</span>" + button("up", ICON.up, TEXT.moveUp, index === 0) + button("down", ICON.down, TEXT.moveDown, index === draft.columns.length - 1) + button("off", ICON.close, TEXT.removeWord) + "</div>";
-    }).join("") + (rest.length ? '<select class="select" id="v-add" aria-label="' + esc(TEXT.addColumn) + '">' + fieldPicks(plain(rest), "", "＋ " + TEXT.addColumn, openTable) + "</select>" : "")) +
-    section(TEXT.filterWord, groupHtml(draft.filters, 0)) +
-    section(TEXT.sort, draft.sorts.map(function (sort, index) {
-      return '<div class="crow" data-order="' + index + '"><select class="select" data-field aria-label="' + esc(TEXT.sort) + '">' + fieldPicks(plain(sortable), sort.field_id, null, openTable) + '</select><select class="select narrow" data-dir aria-label="' + esc(TEXT.sort) + '">' + picks([["asc", TEXT.ascending], ["desc", TEXT.descending]], sort.direction) + '</select><button type="button" data-off title="' + esc(TEXT.removeWord) + '">' + ICON.close + "</button></div>";
-    }).join("") + (draft.sorts.length < 3 ? '<button type="button" class="addlink" id="v-sort">＋ ' + esc(TEXT.addSort) + "</button>" : "")) +
-    (times.length ? section(TEXT.viewTime, '<select class="select" id="v-time">' + fieldPicks(plain(times), draft.time_field || "", TEXT.viewNoTime, openTable) + '</select><p class="picked">' + esc(TEXT.viewTimeHint) + "</p>") : "") +
-    section(TEXT.pageSize, '<div class="seg full" id="v-size">' + [10, 20, 50, 100].map(function (size) { return '<button type="button" data-v="' + size + '"' + ((draft.page_size || 20) === size ? ' class="on"' : "") + ">" + size + "</button>"; }).join("") + "</div>") +
-    '<p class="terror" id="v-error" role="alert"></p></div><div class="panel-foot">' + (draft.id ? '<button class="btn danger" id="v-remove" type="button">' + esc(TEXT.deleteWord) + "</button>" : "") +
-    '<div class="grow"></div><button class="btn plain" id="v-cancel" type="button">' + esc(TEXT.cancel) + '</button><button class="btn primary" id="v-save" type="button">' + esc(TEXT.saveView) + "</button></div>";
-  $("#t-field .panel-body").scrollTop = scroll;
-  bindViewForm();
-}
-function bindViewForm() {
-  const draft = viewDraft;
-  const box = $("#t-field");
-  const again = function () { paintViewForm(); previewView(0); };
+function plainFields(list) { return list.map(function (field) { return { id: field.id, name: field.name, helper: field.helper, system: field.source === "regenic" }; }); }
+/** Wires up conditions drawn by "groupHtml". "again" draws them anew, "soon" only looks at the result. */
+function bindGroup(box, chart, again, soon) {
   const each = function (selector, bind) { box.querySelectorAll(selector).forEach(bind); };
-  const move = function (from, to) { const id = draft.columns.splice(from, 1)[0]; draft.columns.splice(to, 0, id); again(); };
-  $("#v-close").onclick = $("#v-cancel").onclick = function () { leaveView(closeViewEditor); };
-  $("#v-save").onclick = saveView;
-  if ($("#v-remove")) $("#v-remove").onclick = function () { removeView(viewOf(draft.id)); };
-  $("#v-name").oninput = function () { draft.name = $("#v-name").value; };
-  each("[data-up]", function (button) { button.onclick = function () { move(Number(button.dataset.up), Number(button.dataset.up) - 1); }; });
-  each("[data-down]", function (button) { button.onclick = function () { move(Number(button.dataset.down), Number(button.dataset.down) + 1); }; });
-  each(".vcol [data-off]", function (button) { button.onclick = function () { draft.columns.splice(Number(button.dataset.off), 1); again(); }; });
-  if ($("#v-add")) $("#v-add").onchange = function () { if ($("#v-add").value) draft.columns.push($("#v-add").value); again(); };
-  each("[data-logic]", function (input) { input.onchange = function () { viewNodes[input.dataset.logic].group.logic = input.value; previewView(0); }; });
+  const known = function (id) { return datasetDetail.fields.filter(function (one) { return one.id === id; })[0]; };
   const fresh = function () {
-    const field = datasetDetail.fields.filter(function (one) { return one.filterable && !one.helper && one.role !== "identifier"; })[0];
-    return startCondition(field);
+    const usable = datasetDetail.fields.filter(function (one) { return one.filterable && !one.helper && one.role !== "identifier"; });
+    return startCondition(usable.filter(function (one) { return choicesOf(one).length; })[0] || usable[0] || datasetDetail.fields[0], chart);
   };
+  each("[data-logic]", function (input) { input.onchange = function () { viewNodes[input.dataset.logic].group.logic = input.value; soon(0); }; });
   each("[data-more]", function (button) { button.onclick = function () { viewNodes[button.dataset.more].group.items.push(fresh()); again(); }; });
   each("[data-nest]", function (button) { button.onclick = function () { viewNodes[button.dataset.nest].group.items.push({ logic: "or", items: [fresh(), fresh()] }); again(); }; });
   each("[data-drop]", function (button) { button.onclick = function () { const node = viewNodes[button.dataset.drop]; node.group.items.splice(node.index, 1); again(); }; });
   each("[data-node]", function (row) {
     const node = viewNodes[row.dataset.node];
     const item = node.group.items[node.index];
-    const field = datasetDetail.fields.filter(function (one) { return one.id === item.field_id; })[0];
+    const field = known(item.field_id);
     const read = function (text) {
       if (field.value_type === "boolean") return text === "" ? "" : text === "true";
       return field.value_type === "number" && text.trim() !== "" && isFinite(Number(text)) ? Number(text) : text.trim();
     };
-    row.querySelector("[data-field]").onchange = function (event) {
-      node.group.items[node.index] = startCondition(datasetDetail.fields.filter(function (one) { return one.id === event.target.value; })[0]);
-      again();
-    };
+    row.querySelector("[data-field]").onchange = function (event) { node.group.items[node.index] = startCondition(known(event.target.value), chart); again(); };
     row.querySelector("[data-op]").onchange = function (event) {
       const op = event.target.value;
       const kept = !isBare(op) && op !== "in" && op !== "between" && !Array.isArray(item.value) && !(item.value && item.value.relative);
@@ -470,8 +238,8 @@ function bindViewForm() {
       again();
     };
     const value = row.querySelector("[data-value]");
-    if (value) value.oninput = function () { item.value = item.value && item.value.relative ? { relative: value.value } : read(value.value); previewView(300); };
-    row.querySelectorAll("[data-edge]").forEach(function (input) { input.oninput = function () { item.value[Number(input.dataset.edge)] = read(input.value); previewView(300); }; });
+    if (value) value.oninput = function () { item.value = item.value && item.value.relative ? { relative: value.value } : read(value.value); soon(300); };
+    row.querySelectorAll("[data-edge]").forEach(function (input) { input.oninput = function () { item.value[Number(input.dataset.edge)] = read(input.value); soon(300); }; });
     row.querySelectorAll("[data-pick]").forEach(function (button) {
       button.onclick = function () {
         const at = item.value.indexOf(button.dataset.pick);
@@ -479,34 +247,13 @@ function bindViewForm() {
         else item.value.push(button.dataset.pick);
         button.classList.toggle("on", at < 0);
         button.setAttribute("aria-pressed", String(at < 0));
-        previewView(150);
+        soon(150);
       };
     });
   });
-  each("[data-order]", function (row) {
-    const sort = draft.sorts[Number(row.dataset.order)];
-    row.querySelector("[data-field]").onchange = function (event) { sort.field_id = event.target.value; previewView(0); };
-    row.querySelector("[data-dir]").onchange = function (event) { sort.direction = event.target.value; previewView(0); };
-    row.querySelector("[data-off]").onclick = function () { draft.sorts.splice(Number(row.dataset.order), 1); again(); };
-  });
-  if ($("#v-sort")) $("#v-sort").onclick = function () {
-    const used = draft.sorts.map(function (sort) { return sort.field_id; });
-    const free = datasetDetail.fields.filter(function (field) { return field.filterable && used.indexOf(field.id) < 0; });
-    const next = free.filter(function (field) { return field.role === "time"; })[0] || free[0];
-    if (!next) return;
-    draft.sorts.push({ field_id: next.id, direction: next.role === "time" || next.role === "measure" ? "desc" : "asc" });
-    again();
-  };
-  if ($("#v-time")) $("#v-time").onchange = function () { if ($("#v-time").value) draft.time_field = $("#v-time").value; else delete draft.time_field; };
-  $("#v-size").querySelectorAll("button").forEach(function (button) {
-    button.onclick = function () {
-      draft.page_size = Number(button.dataset.v);
-      $("#v-size").querySelectorAll("button").forEach(function (other) { other.classList.toggle("on", other === button); });
-    };
-  });
 }
-function startCondition(field) {
-  const op = viewOps(field)[0];
+function startCondition(field, chart) {
+  const op = viewOps(field, chart)[0];
   if (op === "within") return { field_id: field.id, operator: "equals", value: { relative: "last_7_days" } };
   return { field_id: field.id, operator: op };
 }
@@ -514,59 +261,6 @@ function emptyText(empty) {
   if (!empty) return TEXT.emptyRecords;
   return say("empty_" + empty.code, { time: empty.latest_at ? clock(empty.latest_at) : "" });
 }
-function previewView(wait) {
-  clearTimeout(viewTimer);
-  viewTimer = setTimeout(async function () {
-    if (!viewDraft) return;
-    const ticket = (viewTicket += 1);
-    const draft = Object.assign({}, viewDraft, { filters: finished(viewDraft.filters) });
-    const known = datasetDetail.fields.map(function (field) { return field.id; });
-    draft.columns = draft.columns.filter(function (id) { return known.indexOf(id) >= 0; });
-    if (!draft.columns.length) {
-      $("#t-grid").innerHTML = '<div class="vempty"><p>' + esc(TEXT.pickColumn) + "</p></div>";
-      $("#t-page").innerHTML = "";
-      return;
-    }
-    const result = await api("/api/query/preview", "POST", { dataset_id: draft.dataset_id, view: draft, timezone: localZone, locale: locale });
-    if (ticket !== viewTicket || !viewDraft) return;
-    if (result.error) { $("#t-grid").innerHTML = '<div class="vempty"><p>' + esc(result.error) + "</p></div>"; $("#t-page").innerHTML = ""; return; }
-    const columns = result.schema || [];
-    $("#t-grid").innerHTML = result.total ? "<table><thead><tr>" + columns.map(function (column) { return "<th>" + esc(column.label) + "</th>"; }).join("") + "</tr></thead><tbody>" + result.rows.map(function (row) {
-      return "<tr>" + columns.map(function (column) {
-        const cell = row[column.id];
-        const text = cellText({ format: column.number_format }, cell);
-        return '<td class="' + (column.role === "measure" ? "numeric" : "") + (cell && cell.error ? " bad" : "") + '" title="' + esc(cell && cell.error ? cell.error : text) + '">' + esc(text) + "</td>";
-      }).join("") + "</tr>";
-    }).join("") + "</tbody></table>" : '<div class="vempty"><h4>' + esc(TEXT.emptyRecords) + "</h4><p>" + esc(emptyText(result.empty)) + "</p></div>";
-    $("#t-page").innerHTML = result.total ? "<span>" + esc(say("previewCount", { shown: result.rows.length, total: result.total.toLocaleString(locale) })) + "</span>" : "";
-  }, wait);
-}
-async function saveView() {
-  const draft = viewDraft;
-  const button = $("#v-save");
-  $("#v-error").textContent = "";
-  if (!draft.name.trim()) { $("#v-error").textContent = TEXT.viewNeedsName; $("#v-name").focus(); return; }
-  button.disabled = true;
-  const saved = await api(localized("/api/views" + (draft.id ? "/" + encodeURIComponent(draft.id) : "")), draft.id ? "PUT" : "POST", draft);
-  if (button.isConnected) button.disabled = false;
-  if (saved.code === "revision_conflict") return showConflict(saved.current);
-  if (saved.error) { $("#v-error").textContent = saved.error; $("#v-error").scrollIntoView({ block: "nearest" }); return; }
-  tableChanged = true;
-  viewDraft = null;
-  await loadViews();
-  await openTab("views");
-  toast(say("viewSaved", { name: saved.name }));
-}
-/** Someone saved this view in another window. Both versions stay until the reader chooses. */
-function showConflict(theirs) {
-  const box = $("#v-conflict");
-  box.innerHTML = '<div class="conflict" role="alert">' + esc(say("conflict", { name: theirs.name })) + '<div><button class="btn plain" type="button" data-theirs>' + esc(TEXT.useTheirs) + '</button><button class="btn plain" type="button" data-mine>' + esc(TEXT.useMine) + "</button></div></div>";
-  box.querySelector("[data-theirs]").onclick = async function () { viewDraft = null; await loadViews(); openViewEditor(viewOf(theirs.id)); };
-  box.querySelector("[data-mine]").onclick = function () { viewDraft.revision = theirs.revision; box.innerHTML = ""; saveView(); };
-  box.querySelector("[data-theirs]").focus();
-  $("#t-field .panel-body").scrollTop = 0;
-}
-
 /* ---------- views and datasets in the component drawer ---------- */
 
 function viewSection(component, section) {
@@ -576,7 +270,7 @@ function viewSection(component, section) {
   const list = component.presentation === "list";
   return section(esc(TEXT.viewWord), '<select class="select" id="dv-view">' + (component.view_id && !view ? '<option value="' + esc(component.view_id) + '" selected>' + esc(TEXT.viewGone) + "</option>" : "") +
     picks([["", TEXT.noView]].concat(views.map(function (item) { return [item.id, item.name]; })), component.view_id || "") + "</select>" +
-    (view ? '<p class="picked">' + esc(list ? TEXT.viewRulesList : TEXT.viewRulesChart) + '</p><button class="text-link" id="dv-edit" type="button">' + esc(TEXT.editThisView) + "</button>" : ""));
+    (view ? '<p class="picked">' + esc(list ? TEXT.viewRulesList : TEXT.viewRulesChart) + "</p>" : ""));
 }
 function bindViewSection(component, change) {
   if (!$("#dv-view")) return;
@@ -586,11 +280,6 @@ function bindViewSection(component, change) {
     else if (id) component.view_id = id;
     else delete component.view_id;
     change();
-  };
-  if ($("#dv-edit")) $("#dv-edit").onclick = async function () {
-    await openTables(component.table);
-    const view = viewOf(component.view_id);
-    if (view) openViewEditor(view);
   };
 }
 /** Starts a list over on a dataset, keeping only what identifies the component. */
@@ -605,7 +294,7 @@ function pickList(component, dataset, view) {
   }
   component.table = dataset;
   const fields = ((tableOf(dataset) || {}).fields || []);
-  component.columns = view ? [] : startColumns(fields.slice(1).filter(function (field) { return !field.helper && field.type !== "id"; }));
+  component.columns = view ? [] : DETAILS[dataset] ? DETAILS[dataset].default_columns.slice() : startColumns(fields.slice(1).filter(function (field) { return !field.helper && field.type !== "id"; }));
 }
 function sanitizeRecordList(component) {
   Object.assign(component, listModel(component));
@@ -621,7 +310,7 @@ function paintListDrawer() {
   const table = tableOf(component.table);
   const own = !isConversationList(component);
   const section = function (label, body, hint) { return '<div class="section"><div class="label">' + label + (hint ? '<span class="hint">' + hint + "</span>" : "") + "</div>" + body + "</div>"; };
-  let html = section(esc(TEXT.dataset), '<select class="select" id="dt-table">' + tablePicks(component.table) + '</select><button class="text-link" id="dt-open" type="button">' + esc(TEXT.openDataset) + "</button>") + viewSection(component, section);
+  let html = section(esc(TEXT.whichData), '<select class="select" id="dt-table">' + tablePicks(component.table) + "</select>") + viewSection(component, section);
   if (own && table) {
     const primary = table.fields[0].id;
     const free = !component.view_id;
@@ -629,7 +318,7 @@ function paintListDrawer() {
       const boxes = function (fields) { return fields.map(function (field) { return '<label class="toggle"><input type="checkbox" data-column="' + esc(field.id) + '"' + (component.columns.indexOf(field.id) >= 0 ? " checked" : "") + ">" + esc(field.name) + "</label>"; }).join(""); };
       const choices = table.fields.filter(function (field) { return field.id !== primary; });
       const tucked = choices.filter(function (field) { return field.helper && component.columns.indexOf(field.id) < 0; });
-      html += section(esc(TEXT.shownColumns), '<div class="checks">' + boxes(choices.filter(function (field) { return tucked.indexOf(field) < 0; })) + (tucked.length ? '<details class="tucked"><summary>' + esc(TEXT.sourceHelper) + "（" + tucked.length + "）</summary>" + boxes(tucked) + "</details>" : "") + "</div>", esc(say("alwaysShown", { name: table.fields[0].name })));
+      html += section(esc(TEXT.shownColumns), '<div class="checks">' + boxes(choices.filter(function (field) { return tucked.indexOf(field) < 0; })) + (tucked.length ? '<details class="tucked"><summary>' + esc(TEXT.sourceHelper) + "（" + tucked.length + "）</summary>" + boxes(tucked) + "</details>" : "") + "</div>", table.fields[0].type === "id" ? "" : esc(say("alwaysShown", { name: table.fields[0].name })));
       html += conditionSection(component, table, section);
       const sort = sortOf(component).replace(/^field:/, "");
       html += section(esc(TEXT.sort), '<div class="crow"><select class="select" id="dl-sort">' + fieldPicks(table.fields, sort, TEXT.defaultOrder, table.id) + "</select>" + (sort ? '<select class="select narrow" id="dl-dir">' + picks([["asc", TEXT.ascending], ["desc", TEXT.descending]], sortDirOf(component)) + "</select>" : "") + "</div>");
@@ -639,8 +328,11 @@ function paintListDrawer() {
   const box = $("#f-table");
   box.innerHTML = html;
   const change = function () { sanitize(component); paintDrawer(); };
-  $("#dt-table").onchange = function () { component.title = ""; pickList(component, $("#dt-table").value); change(); };
-  $("#dt-open").onclick = function () { openTables(component.table); };
+  $("#dt-table").onchange = async function () {
+    if (!DETAILS[$("#dt-table").value] && !(await loadDetail($("#dt-table").value))) return paintDrawer();
+    component.title = ""; pickList(component, $("#dt-table").value);
+    change();
+  };
   bindViewSection(component, change);
   if (!own || !table) return;
   bindTime(component, change);
@@ -649,8 +341,7 @@ function paintListDrawer() {
   box.querySelectorAll("[data-column]").forEach(function (input) {
     input.onchange = function () {
       const id = input.dataset.column;
-      // Checked columns follow the order of the fields.
-      component.columns = table.fields.map(function (field) { return field.id; }).filter(function (item) { return item === id ? input.checked : component.columns.indexOf(item) >= 0; });
+      component.columns = component.columns.filter(function (item) { return item !== id; }).concat(input.checked ? id : []);
       schedulePreview();
     };
   });
@@ -784,6 +475,7 @@ async function showTemplate(id) {
   bindName();
 }
 function openMade(board) {
+  leaveData();
   boards.push(board);
   current = board;
   closeWizard();

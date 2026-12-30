@@ -324,7 +324,7 @@ test("components read their view, and deleting it names them first", () => lab((
   assert.equal(read()[0].value, 1);
   const list = queryList(store.database, board, { component_id: "l" }, now, tables.data, undefined, views.find);
   assert.deepEqual([list.total, list.columns.map((item) => item.id)], [1, ["status", "output_tokens"]]);
-  assert.deepEqual(call("GET", `/api/views/${view.id}/usage`).components, ["仪表盘「板」的「数量」", "仪表盘「板」的分页列表"]);
+  assert.deepEqual(call("GET", `/api/views/${view.id}/usage`).components, ["仪表盘「板」的「数量」", "仪表盘「板」的明细列表"]);
   const usage = handleTables({ method: "GET", url: new URL("http://x/api/tables/work_runs/usage"), body: {}, tables, engine, boards: [board], views: views.list() });
   assert.deepEqual([usage.views, usage.components.length], [["视图「失败的」"], 2]);
   call("DELETE", `/api/views/${view.id}`, { revision: 1 });
@@ -491,3 +491,60 @@ test("the server answers the new routes, keeps the older ones and says when it i
     rmSync(root, { recursive: true, force: true });
   }
 });
+
+test("what the data page starts with follows from the fields, also for a table nobody planned for", () => lab(({ store, tables, engine }) => {
+  fill(store);
+  const { id } = tables.createTable("月度目标");
+  const [name] = tables.data.tables[0].fields;
+  tables.saveField(id, { name: "部门", type: "select", options: ["销售", "客服"] }, engine().schema, engine());
+  tables.saveField(id, { name: "目标", type: "number" }, engine().schema, engine());
+  tables.saveField(id, { name: "内部系数", type: "number", helper: true }, engine().schema, engine());
+  const own = describeDataset(engine(), id, { freshness: ready, detail: true });
+  const names = (ids) => ids.map((field) => own.fields.find((item) => item.id === field).name);
+  assert.ok(names(own.default_columns).includes("部门") && names(own.default_columns).includes("目标"));
+  assert.ok(!names(own.default_columns).includes("内部系数"));
+  assert.equal(own.default_columns[0], name.id);
+  assert.equal(own.metrics[0].name, "月度目标记录数");
+  assert.equal(own.metrics[0].records, true);
+  assert.ok(own.recommendations.length > 0);
+
+  for (const table of ["work_runs", "conversations", "work_items", "recipes", "messages"]) {
+    const found = describeDataset(engine(), table, { freshness: ready, detail: true });
+    const byId = new Map(found.fields.map((field) => [field.id, field]));
+    assert.ok(found.default_columns.length > 0, table);
+    assert.deepEqual(found.default_columns.filter((field) => byId.get(field).helper || byId.get(field).role === "identifier"), [], table);
+    assert.equal(found.metrics.filter((metric) => metric.records).length, 1, table);
+    assert.deepEqual(Object.keys(found.splits).filter((field) => !byId.has(field)), [], table);
+    // Everything offered has to work as it is.
+    for (const view of found.quick_views) queryDataset(engine(), { dataset_id: table, view: { name: view.name, columns: found.default_columns, filters: view.filters }, dimensions: [], timezone: "UTC" }, { now, freshness: ready });
+  }
+}));
+
+test("searching looks at the columns on screen, by the words shown there", () => lab(({ store, engine }) => {
+  fill(store);
+  const ask = (search, columns, locale = "zh") => queryDataset(engine(), { dataset_id: "work_runs", view: { name: "-", columns, filters: { logic: "and", items: [] } }, dimensions: [], search, timezone: "UTC" }, { now, freshness: ready, locale });
+  assert.deepEqual(ask("失败", ["status"]).rows.map((row) => row._key), ["r2"]);
+  assert.deepEqual(ask("failed", ["status"], "en").rows.map((row) => row._key), ["r2"]);
+  assert.equal(ask("失败", ["recipe_id"]).total, 0);
+  assert.equal(ask(" 规则一 ", ["recipe_id"]).total, 3);
+  assert.equal(ask("", ["recipe_id"]).total, 5);
+  assert.throws(() => ask(5, ["status"]));
+}));
+
+test("a record without a name is marked, so its id is not shown as one", () => lab(({ store, engine }) => {
+  fill(store);
+  const { rows } = queryDataset(engine(), { dataset_id: "work_runs", view: { name: "-", columns: ["id", "work_item_id", "recipe_id"], filters: { logic: "and", items: [] } }, dimensions: [], timezone: "UTC" }, { now, freshness: ready });
+  const row = rows.find((item) => item._key === "r1");
+  assert.deepEqual([row.id.unnamed, row.work_item_id.unnamed, row.recipe_id.unnamed], [undefined, true, undefined]);
+}));
+
+test("a table people made returns what is stored next to what is shown", () => lab(({ store, tables, engine }) => {
+  fill(store);
+  const { id } = tables.createTable("目标");
+  const field = tables.saveField(id, { name: "部门", type: "select", options: ["销售"] }, engine().schema, engine());
+  const made = tables.addRow(id, { [field.id]: "销售" });
+  const { rows } = queryDataset(engine(), { dataset_id: id, view: { name: "-", columns: [field.id], filters: { logic: "and", items: [] } }, dimensions: [], timezone: "UTC" }, { now, freshness: ready });
+  assert.equal(rows[0]._key, made.id);
+  assert.equal(rows[0][field.id].text, "销售");
+  assert.equal(rows[0][field.id].value, "销售");
+}));

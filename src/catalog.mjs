@@ -98,6 +98,9 @@ export const UNAVAILABLE = [
   { dataset: "deliveries", measure: "delivery_success_rate", reason: "投递状态还没有区分成功、跳过和失败" },
 ];
 
+/** What a stack of measures adds up to. */
+export const STACK_NAMES = { zh: { tokens: "token 用量" }, en: { tokens: "Token use" } };
+
 export const FAILED_NOTE = "失败次数除以运行次数不等于失败率，失败率的分母不含还在运行的。";
 
 /** One definition per measure: name, unit, whether it adds, stacks, and which way is worse. */

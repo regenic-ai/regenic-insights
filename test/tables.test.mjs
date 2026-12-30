@@ -682,9 +682,9 @@ test("a component without a title is named after what it shows now", () => {
     });
     assert.deepEqual(board.components.map((component) => component.title), ["", "自己写的"]);
     const used = () => handleTables({ method: "GET", url: new URL(`http://x/api/tables/${id}/usage`), tables, engine, boards: [board] }).components;
-    assert.deepEqual(used(), ["仪表盘「板」的「按名称 · 数值」", "仪表盘「板」的「自己写的」"]);
+    assert.deepEqual(used(), ["仪表盘「板」的「各名称的数值」", "仪表盘「板」的「自己写的」"]);
     tables.saveField(id, { ...amount, name: "金额" }, engine().schema, engine());
-    assert.equal(used()[0], "仪表盘「板」的「按名称 · 金额」");
+    assert.equal(used()[0], "仪表盘「板」的「各名称的金额」");
   });
 });
 
@@ -955,7 +955,7 @@ test("a conversation list shows, sorts by and keeps fields of the conversations 
     const ask = (change = {}, filter = {}, offset = 0) => queryList(store.database, { ...board, filter: { ...board.filter, ...filter }, components: [{ ...board.components[0], ...change }] }, { component_id: "list", offset }, now, tables.data);
     const read = (page, field) => page.rows.map((row) => [row.record_id, row.cells[field]?.number ?? null]);
     const page = ask();
-    assert.deepEqual(page.table_fields.map((field) => [field.name, field.numeric]), [["全部输出", true], ["范围内输出", true], ["两倍", true], ["首次响应分钟数", true]]);
+    assert.deepEqual(page.table_fields.map((field) => [field.name, field.numeric]), [["全部输出", true], ["范围内输出", true], ["两倍", true], ["首次响应（分钟）", true]]);
     // Conversations without a value stay last in both directions.
     assert.deepEqual(read(page, now7), [["crm:2", 30], ["crm:1", 35], ["crm:3", null]]);
     assert.deepEqual(read(ask({ sort_dir: "desc" }), now7), [["crm:1", 35], ["crm:2", 30], ["crm:3", null]]);
@@ -973,7 +973,7 @@ test("a conversation list shows, sorts by and keeps fields of the conversations 
 
     // Deleting a field names the list, also when the list only reads it through another field.
     const call = (method, path) => handleTables({ method, url: new URL(`http://x${path}`), tables, engine, boards: [{ title: "板", components: [{ title: "列表", presentation: "list", table_fields: [twice] }] }] });
-    assert.deepEqual(call("GET", `/api/tables/conversations/usage/${now7}`).components, ["仪表盘「板」的分页列表"]);
+    assert.deepEqual(call("GET", `/api/tables/conversations/usage/${now7}`).components, ["仪表盘「板」的明细列表"]);
     assert.deepEqual(call("GET", `/api/tables/conversations/usage/${all}`).components, []);
     call("DELETE", `/api/tables/conversations/fields/${now7}`);
     const after = ask();
