@@ -1,10 +1,12 @@
 import { BOARD_FILTERS, matches } from "./compute.mjs";
+import { testFilters } from "./filters.mjs";
 import { CellError, isBlank, LinkValue, SelectValue, toText } from "./formula.mjs";
 import { addGrain, BoardError, bucketStart, enumerateBuckets, isoDate, nearestRank, pageStart, zonedParts } from "./shared.mjs";
 import { cleanFormat } from "./tables.mjs";
 
+/** `COUNT_DISTINCT` is offered by the dataset query only; saved components use the ones listed here. */
 export const ROLLUPS = ["SUM", "AVERAGE", "MAX", "MIN", "MEDIAN", "P90"];
-const ROLLUP_NAMES = { SUM: "", AVERAGE: "（平均）", MAX: "（最大）", MIN: "（最小）", MEDIAN: "（中位数）", P90: "（P90）" };
+const ROLLUP_NAMES = { SUM: "", AVERAGE: "（平均）", MAX: "（最大）", MIN: "（最小）", MEDIAN: "（中位数）", P90: "（P90）", COUNT_DISTINCT: "（去重计数）" };
 const GRAINS = ["day", "week", "month"];
 const PRESENTATIONS = ["number", "bar", "line", "pie", "table"];
 /** Names follow the dashboard filters of Feishu Base; the right side is the comparison shared with lookups. */
@@ -58,6 +60,7 @@ export function normalizeTableComponent(input) {
     const bare = condition.operator === "isEmpty" || condition.operator === "isNotEmpty";
     if (!bare && !(["string", "number", "boolean"].includes(typeof condition.value) && condition.value !== "" && String(condition.value).length <= 200)) throw new BoardError("有一个筛选条件还没有填值");
   }
+  if (input.view_id != null && typeof input.view_id !== "string") throw new BoardError("视图不合法");
   if (input.time_field != null && typeof input.time_field !== "string") throw new BoardError("时间字段不合法");
   const { format } = cleanFormat(input.number_format);
   return {
@@ -65,6 +68,7 @@ export function normalizeTableComponent(input) {
     // Empty means the page names it after what it shows, so the name follows later changes.
     title: typeof input.title === "string" ? input.title.trim() : "",
     table: input.table,
+    ...(input.view_id ? { view_id: input.view_id } : {}),
     presentation: input.presentation,
     ...(countAll ? { count_all: true } : { series: series.map((item) => ({ field_id: item.field_id, rollup: item.rollup })) }),
     ...(groups.length
@@ -88,7 +92,7 @@ export function normalizeTableComponent(input) {
 }
 
 /** Rows the component is about: board time range, channel and recipe first, then the component's own conditions. */
-function select(engine, component, filter, range) {
+export function selectTableRows(engine, component, filter, range) {
   const table = engine.table(component.table);
   const notes = [];
   const timeField = component.time_field ?? table.time ?? "";
@@ -115,6 +119,7 @@ function select(engine, component, filter, range) {
     const test = (row) => (condition) => matches(engine.value(table.id, row, condition.field_id), OPERATORS[condition.operator], condition.value, engine.timezone);
     rows = rows.filter((row) => (any ? conditions.some(test(row)) : conditions.every(test(row))));
   }
+  if (component.filters) rows = rows.filter(testFilters(engine, table.id, component.filters));
   return { table, rows, notes, timeField };
 }
 
@@ -134,8 +139,16 @@ function columnsOf(engine, component) {
 
 const adds = (column) => column.rollup === "COUNT" || column.rollup === "SUM";
 
-function measure(engine, tableId, column, rows) {
+export function measureRows(engine, tableId, column, rows) {
   if (column.rollup === "COUNT") return { value: rows.length, style: rows.length ? "value" : "zero", records: rows };
+  if (column.rollup === "COUNT_DISTINCT") {
+    const records = rows.filter((row) => {
+      const value = engine.value(tableId, row, column.field_id);
+      return !(value instanceof CellError) && !isBlank(value);
+    });
+    const distinct = new Set(records.map((row) => distinctKey(engine.value(tableId, row, column.field_id), engine)));
+    return { value: distinct.size, style: distinct.size ? "value" : "zero", records };
+  }
   let count = 0;
   let result = null;
   const records = [];
@@ -159,6 +172,12 @@ function measure(engine, tableId, column, rows) {
   return { value: column.rollup === "AVERAGE" ? result / count : result, style: "value", records };
 }
 
+function distinctKey(value, engine) {
+  if (value instanceof LinkValue) return value.id;
+  if (value instanceof SelectValue) return value.code;
+  return value instanceof Date ? value.getTime() : toText(value, engine.timezone);
+}
+
 function numeric(value) {
   if (typeof value === "number") return value;
   if (typeof value === "boolean") return value ? 1 : 0;
@@ -167,7 +186,7 @@ function numeric(value) {
 }
 
 /** A partial amount must not look complete when some tokens have no price. */
-function unpricedNote(engine, tableId, columns, rows) {
+export function unpricedNote(engine, tableId, columns, rows) {
   const flag = tableId === "work_runs" ? "amount_unpriced" : tableId === "conversations" ? "conversation_amount_unpriced" : "";
   if (!flag || !columns.some((column) => String(column.field_id || "").includes("amount"))) return "";
   if (!engine.schema.get(tableId)?.byId.has(flag)) return "";
@@ -179,12 +198,12 @@ function unpricedNote(engine, tableId, columns, rows) {
 }
 
 /** Blank cells are left out in silence; cells that hold something unusable are counted and reported. */
-function unusable(engine, tableId, columns, rows) {
+export function unusableNote(engine, tableId, columns, rows) {
   let failed = 0;
   let sample = "";
   for (const row of rows) {
     for (const column of columns) {
-      if (column.rollup === "COUNT") continue;
+      if (column.rollup === "COUNT" || column.rollup === "COUNT_DISTINCT") continue;
       const value = engine.value(tableId, row, column.field_id);
       if (isBlank(value) || numeric(value) != null) continue;
       failed += 1;
@@ -195,7 +214,7 @@ function unusable(engine, tableId, columns, rows) {
   return failed ? `有 ${failed.toLocaleString("zh-CN")} 行算不出数字，没有计入：${sample}。` : "";
 }
 
-function groupKey(engine, value, grain) {
+export function groupKey(engine, value, grain) {
   if (value instanceof CellError) return { key: ERROR_KEY, label: ERROR_KEY };
   if (isBlank(value)) return { key: EMPTY_KEY, label: EMPTY_KEY };
   if (value instanceof Date) {
@@ -235,8 +254,8 @@ function split(engine, tableId, group, rows, columns, { limit = Infinity, range,
   const sort = group.sort ?? (timeline ? { type: "group", order: limit === Infinity ? "desc" : "asc" } : { type: "value", order: "desc" });
   const sign = sort.order === "asc" ? 1 : -1;
   // Same rule as the built-in measures: a group that has no value at all is not drawn.
-  const shown = [...found.values()].filter((item) => timeline || columns.some((column) => measure(engine, tableId, column, item.records).value != null));
-  const scored = shown.map((item) => ({ ...item, score: sort.type === "value" ? measure(engine, tableId, columns[0], item.records).value : null }));
+  const shown = [...found.values()].filter((item) => timeline || columns.some((column) => measureRows(engine, tableId, column, item.records).value != null));
+  const scored = shown.map((item) => ({ ...item, score: sort.type === "value" ? measureRows(engine, tableId, columns[0], item.records).value : null }));
   const byLabel = (left, right) => left.label.localeCompare(right.label, "zh", { numeric: true }) || left.key.localeCompare(right.key);
   scored.sort((left, right) => {
     if (sort.type === "group") return sign * byLabel(left, right);
@@ -268,9 +287,9 @@ const cell = (key, label, measured) => ({ key, label, value: measured.value, sty
 
 /** One pass shared by drawing and drilling down, so a detail list always matches the number that was clicked. */
 function arrange(engine, component, filter, range) {
-  const { table, rows, notes, timeField } = select(engine, component, filter, range);
+  const { table, rows, notes, timeField } = selectTableRows(engine, component, filter, range);
   const columns = columnsOf(engine, component);
-  const failed = unusable(engine, table.id, columns, rows);
+  const failed = unusableNote(engine, table.id, columns, rows);
   if (failed) notes.push(failed);
   const unpriced = unpricedNote(engine, table.id, columns, rows);
   if (unpriced) notes.push(unpriced);
@@ -315,25 +334,25 @@ export function queryTableComponent(engine, component, filter, range, offset) {
   const published = (inner ? inner.map((item) => ({ ...item, format: column.format })) : columns.map(({ key, label, format }) => ({ key, label, format })));
   const result = { presentation: component.presentation, style: "value", columns: published, ...(view.note ? { note: view.note } : {}), ...(groups ? { group_label: view.groupLabel } : {}) };
   if (component.presentation === "number") {
-    const { value, style } = measure(engine, table.id, column, view.rows);
+    const { value, style } = measureRows(engine, table.id, column, view.rows);
     return { ...result, value, style };
   }
   /** Lines of a chart: second-level groups, or one per counted field. */
   const lines = inner
-    ? inner.map((item, index) => ({ ...item, at: (group) => measure(engine, table.id, column, group.parts[index]) }))
-    : columns.map((item) => ({ key: item.key, label: item.label, at: (group) => measure(engine, table.id, item, group.records) }));
+    ? inner.map((item, index) => ({ ...item, at: (group) => measureRows(engine, table.id, column, group.parts[index]) }))
+    : columns.map((item) => ({ key: item.key, label: item.label, at: (group) => measureRows(engine, table.id, item, group.records) }));
   if (component.presentation === "line") {
     return { ...result, series: lines.map((line) => ({ key: line.key, label: line.label, points: groups.map((group) => cell(group.key, group.label, line.at(group))) })) };
   }
   const paged = component.presentation === "table";
   const start = paged ? pageStart(offset, groups.length, PAGE_ROWS) : 0;
   const drawn = (paged ? groups.slice(start, start + PAGE_ROWS) : groups).map((group) => ({
-    ...cell(group.key, group.label, measure(engine, table.id, column, group.records)),
+    ...cell(group.key, group.label, measureRows(engine, table.id, column, group.records)),
     ...(lines.length > 1 || inner ? { series: lines.map((line) => cell(line.key, line.label, line.at(group))) } : {}),
   }));
   if (paged) {
     // Bars behind the rows are compared with the whole table, so a page does not change their length.
-    const most = groups.reduce((max, group) => Math.max(max, measure(engine, table.id, column, group.records).value ?? 0), 0);
+    const most = groups.reduce((max, group) => Math.max(max, measureRows(engine, table.id, column, group.records).value ?? 0), 0);
     return { ...result, rows: drawn, total: groups.length, offset: start, limit: PAGE_ROWS, most };
   }
   return { ...result, buckets: drawn, ...(inner && adds(column) ? { stacked: true } : {}) };
@@ -345,11 +364,11 @@ export function locateTableRows(engine, component, filter, range, key, seriesKey
   if (!group) return [];
   const part = inner ? inner.findIndex((item) => item.key === seriesKey) : -1;
   const column = columns.find((item) => item.key === seriesKey) ?? columns[0];
-  const records = measure(engine, table.id, column, part >= 0 ? group.parts[part] : group.records).records;
+  const records = measureRows(engine, table.id, column, part >= 0 ? group.parts[part] : group.records).records;
   return records.map((row) => toDetail(engine, table, row, column));
 }
 
-function toDetail(engine, table, row, column) {
+export function toDetail(engine, table, row, column) {
   const at = table.time ? row.raw[table.time] : null;
   const thread = row.raw.thread_id ?? null;
   const own = { run: ["run", row.id], thread: ["thread", row.id], message: ["message", row.id] }[table.target];

@@ -3,11 +3,12 @@ import { fieldType, idsToNames } from "./compute.mjs";
 import { functionList } from "./formula.mjs";
 import { BoardError } from "./shared.mjs";
 import { checkCycle, cleanField, dependents } from "./tables.mjs";
+import { viewFields } from "./views.mjs";
 
 const PAGE_LIMIT = 100;
 
 /** Answers `/api/tables…`. Returns undefined when no route matches. `renameOptions` passes renamed options on to the saved boards. */
-export function handleTables({ method, url, body, tables, engine, boards, renameOptions = () => {} }) {
+export function handleTables({ method, url, body, tables, engine, boards, views = [], renameOptions = () => {} }) {
   const [tableId, kind, itemId] = url.pathname.slice("/api/tables".length).split("/").filter(Boolean).map(decodeURIComponent);
   if (!tableId) {
     if (method === "GET") return { tables: [...engine().schema.values()].map((table) => describe(engine(), table, tables.data.removed)), functions: functionList(), removed: tables.data.removed ?? {} };
@@ -19,7 +20,7 @@ export function handleTables({ method, url, body, tables, engine, boards, rename
     if (renamed) renameOptions(renamed);
     return renamed ? { renamed } : {};
   }
-  if (kind === "usage" && method === "GET") return usage(tables.data, boards, engine().schema, tableId, itemId);
+  if (kind === "usage" && method === "GET") return usage(tables.data, boards, views, engine().schema, tableId, itemId);
   if (!kind) {
     if (method === "PUT") {
       tables.renameTable(tableId, body.name);
@@ -116,6 +117,7 @@ function usesField(component, fieldId) {
   return [
     component.time_field,
     ...(component.table_fields ?? []),
+    ...(component.presentation === "list" ? component.columns ?? [] : []),
     ...(component.series ?? []).map((item) => item.field_id),
     ...(component.group_by ?? []).map((item) => item.field_id),
     ...(component.filter?.conditions ?? []).map((item) => item.field_id),
@@ -123,25 +125,34 @@ function usesField(component, fieldId) {
 }
 
 /** The name the page gives a component without a title. */
-function autoTitle(schema, component) {
+export function autoTitle(schema, component) {
   const table = schema.get(component.table);
   const name = (item) => table?.byId.get(item.field_id)?.name ?? "字段";
   const groups = (component.group_by ?? []).map(name);
   return (groups.length ? `按${groups.join("、")} · ` : "") + (component.count_all ? `${table?.name ?? "数据表"}数` : (component.series ?? []).map(name).join(" · "));
 }
 
+/** "仪表盘「会话」的「按渠道」", for every component the test accepts. */
+export function componentPlaces(boards, schema, test) {
+  return boards.flatMap((board) => board.components.filter(test).map((component) => `仪表盘「${board.title}」的${component.presentation === "list" ? "分页列表" : `「${component.title || autoTitle(schema, component)}」`}`));
+}
+
 /** What stops working when this table or field is deleted. Nothing else is deleted with it. */
-function usage(data, boards, schema, tableId, fieldId) {
+function usage(data, boards, views, schema, tableId, fieldId) {
   const fields = dependents(data, tableId, fieldId);
   const lost = [...(fieldId ? [`${tableId}/${fieldId}`] : []), ...fields.map((item) => item.key)];
+  const viewReads = (view) => (!fieldId && view.dataset_id === tableId) || viewFields(view).some((id) => lost.includes(`${view.dataset_id}/${id}`));
+  const lostViews = views.filter(viewReads);
   const reads = (component) => {
-    const table = component.presentation === "list" ? LIST_TABLE : component.table;
+    if (component.view_id && lostViews.some((view) => view.id === component.view_id)) return true;
+    const table = component.table ?? (component.presentation === "list" ? LIST_TABLE : undefined);
     if (!table) return false;
     if (!fieldId && table === tableId) return true;
     return lost.some((key) => key.startsWith(`${table}/`) && usesField(component, key.slice(table.length + 1)));
   };
   return {
     fields: fields.map((item) => item.place),
-    components: boards.flatMap((board) => board.components.filter(reads).map((component) => `仪表盘「${board.title}」的${component.presentation === "list" ? "分页列表" : `「${component.title || autoTitle(schema, component)}」`}`)),
+    views: lostViews.map((view) => `视图「${view.name}」`),
+    components: componentPlaces(boards, schema, reads),
   };
 }

@@ -331,14 +331,14 @@ export function createEngine(database, data, { now = new Date(), timezone = "UTC
     sourceLabel: (source) => labels.get(source) ?? source ?? null,
     table(tableId) {
       const table = schema.get(tableId);
-      if (!table) throw new BoardError(removed[tableId] ? `数据表「${removed[tableId]}」已删除，请重新选择` : "这张数据表已经不存在");
+      if (!table) throw new BoardError(removed[tableId] ? `数据表「${removed[tableId]}」已删除，请重新选择` : "这张数据表已经不存在", 400, "dataset_not_found");
       return table;
     },
     field(tableId, fieldId) {
       const field = engine.table(tableId).byId.get(fieldId);
       if (!field) {
         const lost = removed[`${tableId}/${fieldId}`];
-        throw new BoardError(lost ? `「${engine.table(tableId).name}」的字段「${lost}」已删除，请重新选择` : `「${engine.table(tableId).name}」里的字段已经不存在，或不在当前核心的数据里`);
+        throw new BoardError(lost ? `「${engine.table(tableId).name}」的字段「${lost}」已删除，请重新选择` : `「${engine.table(tableId).name}」里的字段已经不存在，或不在当前核心的数据里`, 400, "field_not_found");
       }
       return field;
     },

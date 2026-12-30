@@ -1,7 +1,10 @@
 export class BoardError extends Error {
-  constructor(message, status = 400) {
+  /** `code` is for programs, `message` for people. `details` is sent along with the answer. */
+  constructor(message, status = 400, code = "", details = undefined) {
     super(message);
     this.status = status;
+    this.code = code;
+    this.details = details;
   }
 }
 
@@ -37,7 +40,7 @@ export function enumerateBuckets(range, grain) {
     const start = utcFromZoned(cursor.year, cursor.month, cursor.day, range.timezone);
     if (start >= range.to) break;
     if (buckets.length >= MAX_BUCKETS) {
-      throw new BoardError(`时间范围太长，按这个粒度会超过 ${MAX_BUCKETS} 个分组，请缩短范围或换更粗的粒度`);
+      throw new BoardError(`时间范围太长，按这个粒度会超过 ${MAX_BUCKETS} 个分组，请缩短范围或换更粗的粒度`, 400, "too_many_buckets");
     }
     const next = addGrain(cursor, grain);
     const end = utcFromZoned(next.year, next.month, next.day, range.timezone);
@@ -120,6 +123,25 @@ export function utcFromZoned(year, month, day, timeZone) {
 export function addDays(year, month, day, delta) {
   const date = new Date(Date.UTC(year, month - 1, day + delta));
   return { year: date.getUTCFullYear(), month: date.getUTCMonth() + 1, day: date.getUTCDate() };
+}
+
+/** Calendar days a relative window covers, as `[first, day after the last]`. Weeks start on Monday; "this" windows cover the whole week or month. */
+export function relativeDays(within, timezone, now) {
+  const parts = zonedParts(now, timezone);
+  const today = { year: Number(parts.year), month: Number(parts.month), day: Number(parts.day) };
+  const shift = (delta) => addDays(today.year, today.month, today.day, delta);
+  const monthStart = { year: today.year, month: today.month, day: 1 };
+  if (within === "today") return [today, shift(1)];
+  if (within === "yesterday") return [shift(-1), today];
+  if (within === "this_week") {
+    const start = bucketStart(parts, "week");
+    return [start, addDays(start.year, start.month, start.day, 7)];
+  }
+  if (within === "last_7_days") return [shift(-6), shift(1)];
+  if (within === "last_30_days") return [shift(-29), shift(1)];
+  if (within === "this_month") return [monthStart, addGrain(monthStart, "month")];
+  const lastMonthEnd = addDays(today.year, today.month, 1, -1);
+  return [{ year: lastMonthEnd.year, month: lastMonthEnd.month, day: 1 }, monthStart];
 }
 
 export function isoDate(cursor) {

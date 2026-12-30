@@ -2,10 +2,11 @@ import { FAILED_NOTE, SCALES, tableMeasures } from "./catalog.mjs";
 import { BoardError } from "./shared.mjs";
 import { locateTableRows, queryTableComponent } from "./table-query.mjs";
 
-const TIME = { work_runs: "created_at", conversations: "first_inbound_at", messages: "occurred_at" };
+export const MEASURE_TIME = { work_runs: "created_at", conversations: "first_inbound_at", messages: "occurred_at" };
 const SPLIT = { source: "channel" };
 
-const SPEC = {
+/** How each built-in measure reads its table. Boards, the measure catalog and the dataset query all start from here. */
+export const MEASURE_SPEC = {
   run_count: { table: "work_runs", count_all: true },
   completed_count: { table: "work_runs", count_all: true, filter: [{ field_id: "status", operator: "is", value: "completed" }] },
   failed_count: { table: "work_runs", count_all: true, filter: [{ field_id: "status", operator: "is", value: "failed" }] },
@@ -31,9 +32,9 @@ function measuresOf(component) {
 }
 
 function tableOf(component, measure) {
-  const spec = SPEC[measure];
+  const spec = MEASURE_SPEC[measure];
   const group_by = [];
-  if (component.grain) group_by.push({ field_id: TIME[component.dataset], grain: component.grain });
+  if (component.grain) group_by.push({ field_id: MEASURE_TIME[component.dataset], grain: component.grain });
   if (component.split) group_by.push({ field_id: SPLIT[component.split] ?? component.split });
   const presentation = component.presentation === "pie" || component.presentation === "number" || component.presentation === "line" || component.presentation === "bar" || component.presentation === "table"
     ? component.presentation

@@ -1,14 +1,15 @@
 import { createServer } from "node:http";
 import { timingSafeEqual } from "node:crypto";
 import { join } from "node:path";
-import { catalog } from "./catalog.mjs";
-import { boardTemplates, openBoards } from "./boards.mjs";
+import { openBoards } from "./boards.mjs";
+import { handleCatalog, legacyCatalog } from "./catalog-api.mjs";
 import { attributeFields, attributeValues, BoardError, queryBoard, queryDetail, queryList, recipeOptions, recipeSummary } from "./query.mjs";
 import { createEngine } from "./compute.mjs";
 import { hasCostField } from "./prices.mjs";
 import { openStore } from "./store.mjs";
 import { openDataTables } from "./tables.mjs";
 import { handleTables } from "./tables-api.mjs";
+import { openViews } from "./views.mjs";
 import { pageHtml } from "./page.mjs";
 
 const origin = process.env.REGENIC_API_ORIGIN ?? "";
@@ -19,6 +20,7 @@ const port = Number(process.env.PORT ?? "0");
 const store = openStore(join(dataDir, "insights.sqlite"));
 const tables = openDataTables(dataDir);
 const boards = openBoards(join(dataDir, "boards.json"), store.database, Boolean(store.meta("epoch")), hasCostField(tables.data));
+const views = openViews(join(dataDir, "views.json"));
 const state = {
   rebuilding: !store.meta("epoch"),
   progress: "正在重建",
@@ -52,26 +54,25 @@ const server = createServer(async (request, response) => {
       return;
     }
     if (request.method === "GET" && url.pathname === "/api/catalog") {
-      send(response, 200, catalog(url.searchParams.get("locale") || "zh"));
+      send(response, 200, legacyCatalog(engineFor(store.database, tables.data, new Date(), "UTC"), url.searchParams.get("locale") || "zh"));
       return;
     }
     if (request.method === "GET" && url.pathname === "/api/boards") {
       send(response, 200, boards.list());
       return;
     }
-    if (request.method === "GET" && url.pathname === "/api/templates") {
-      send(response, 200, Object.values(boardTemplates()).map((board) => ({ id: board.id, title: board.title })));
-      return;
-    }
-    const template = url.pathname.match(/^\/api\/templates\/([^/]+)$/);
-    if (request.method === "GET" && template) {
-      const found = boardTemplates()[decodeURIComponent(template[1])];
-      if (!found) {
-        send(response, 404, { error: "模板不存在" });
+    const query = request.method === "POST" && url.pathname === "/api/query" ? await readJson(request) : null;
+    if (/^\/api\/(?:datasets|measures|views|templates|query)(?:\/|$)/.test(url.pathname)) {
+      const body = query ?? (request.method === "GET" ? {} : await readJson(request));
+      const answer = handleCatalog({
+        method: request.method, url, body, ifMatch: request.headers["if-match"] ?? "", views, boards, freshness: freshness(),
+        engine: (timezone) => engineFor(store.database, tables.data, new Date(), timezone),
+        cached: (kind, compute) => cached(kind, [body, url.search, tables.revision, views.revision], compute),
+      });
+      if (answer !== undefined) {
+        send(response, 200, answer);
         return;
       }
-      send(response, 200, found);
-      return;
     }
     const matched = url.pathname.match(/^\/api\/boards\/([^/]+)(?:\/(copy|reset))?$/);
     if (matched) {
@@ -100,13 +101,13 @@ const server = createServer(async (request, response) => {
         send(response, 200, { rebuilding: true, components: [] });
         return;
       }
-      const body = JSON.parse(await readBody(request));
+      const body = query;
       const board = body.board_id ? boards.get(body.board_id) : body;
       if (!board) {
         send(response, 404, { error: "仪表盘不存在" });
         return;
       }
-      send(response, 200, cached("board", [board, tables.revision], () => queryBoard(store.database, board, new Date(), tables.data, engineFor)));
+      send(response, 200, cached("board", [board, tables.revision, views.revision], () => queryBoard(store.database, board, new Date(), tables.data, engineFor, views.find)));
       return;
     }
     if (request.method === "POST" && url.pathname === "/api/detail") {
@@ -120,7 +121,7 @@ const server = createServer(async (request, response) => {
         send(response, 404, { error: "仪表盘不存在" });
         return;
       }
-      send(response, 200, queryDetail(store.database, board, body, new Date(), tables.data, engineFor));
+      send(response, 200, queryDetail(store.database, board, body, new Date(), tables.data, engineFor, views.find));
       return;
     }
     if (request.method === "POST" && url.pathname === "/api/list") {
@@ -134,7 +135,7 @@ const server = createServer(async (request, response) => {
         send(response, 404, { error: "仪表盘不存在" });
         return;
       }
-      send(response, 200, cached("list", [board, body, tables.revision], () => queryList(store.database, board, body, new Date(), tables.data, engineFor)));
+      send(response, 200, cached("list", [board, body, tables.revision, views.revision], () => queryList(store.database, board, body, new Date(), tables.data, engineFor, views.find)));
       return;
     }
     if (request.method === "GET" && url.pathname === "/api/attributes") {
@@ -178,7 +179,7 @@ const server = createServer(async (request, response) => {
       const body = request.method === "GET" ? {} : JSON.parse(await readBody(request));
       const timezone = url.searchParams.get("timezone") || "UTC";
       const engine = () => engineFor(store.database, tables.data, new Date(), timezone);
-      const answer = handleTables({ method: request.method, url, body, tables, engine, boards: boards.list(), renameOptions: boards.renameOptions });
+      const answer = handleTables({ method: request.method, url, body, tables, engine, boards: boards.list(), views: views.list(), renameOptions });
       if (answer === undefined) response.writeHead(404).end();
       else send(response, 200, answer);
       return;
@@ -199,7 +200,11 @@ const server = createServer(async (request, response) => {
     response.writeHead(404).end();
   } catch (error) {
     if (error instanceof BoardError) {
-      send(response, error.status, { error: error.message });
+      send(response, error.status, { ...error.details, error: error.message, ...(error.code ? { code: error.code } : {}) });
+      return;
+    }
+    if (error instanceof SyntaxError) {
+      send(response, 400, { error: "请求内容不是合法的 JSON", code: "invalid_json" });
       return;
     }
     send(response, 500, { error: "内部错误" });
@@ -290,6 +295,18 @@ async function readForward() {
   }
 }
 
+/** Following the feed reports in at least every 25 seconds, so a longer silence means the records are behind. */
+function freshness() {
+  const late = !state.caughtUpAt || Date.now() - Date.parse(state.caughtUpAt) > 120_000;
+  return { state: state.rebuilding ? "rebuilding" : late ? "delayed" : "ready", updated_at: state.caughtUpAt, history_from: state.historyFrom, source: "regenic", ...(state.progress ? { progress: state.progress } : {}) };
+}
+
+/** Conditions in boards and views store an option by its text, so both follow a rename. */
+function renameOptions(change) {
+  boards.renameOptions(change);
+  views.renameOptions(change);
+}
+
 const results = new Map();
 
 /** Same request, same data and same minute give the same answer; relative ranges move with the clock. */
@@ -368,6 +385,11 @@ function readBody(request) {
     request.on("end", () => resolve(Buffer.concat(chunks).toString("utf8") || "{}"));
     request.on("error", reject);
   });
+}
+
+async function readJson(request) {
+  const value = JSON.parse(await readBody(request));
+  return value && typeof value === "object" ? value : {};
 }
 
 function delay(ms) {

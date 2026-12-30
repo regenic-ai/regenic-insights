@@ -584,7 +584,7 @@ test("deleting says first what stops working, and unsaved fields can be tried fi
     assert.throws(() => call("POST", "/api/tables/work_runs/preview", { ...draft, expression: "[没有] + 1" }), /没有「没有」这个字段/);
     assert.equal(engine().table("work_runs").byId.has("$preview"), false);
     tried = call("POST", "/api/tables/work_runs/fields", draft).id;
-    assert.deepEqual(call("GET", `/api/tables/work_runs/usage/${tried}`), { fields: [], components: ["仪表盘「板」的「组件」"] });
+    assert.deepEqual(call("GET", `/api/tables/work_runs/usage/${tried}`), { fields: [], views: [], components: ["仪表盘「板」的「组件」"] });
     call("DELETE", `/api/tables/work_runs/fields/${tried}`, {});
     const lost = { id: "b", title: "板", filter: { range: { kind: "relative", preset: "last_7_days" }, timezone: "UTC" }, components: [{ id: "c", title: "组件", table: "work_runs", presentation: "number", series: [{ field_id: tried, rollup: "SUM" }] }, { id: "d", title: "次数", dataset: "work_runs", measure: "run_count", presentation: "number" }], layout: [{ component_id: "c", x: 0, y: 0, w: 6, h: 4 }, { component_id: "d", x: 6, y: 0, w: 6, h: 4 }] };
     const drawn = queryBoard(store.database, lost, now, tables.data).components;

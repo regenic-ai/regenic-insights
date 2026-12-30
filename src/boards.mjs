@@ -1,15 +1,15 @@
 import { randomBytes } from "node:crypto";
-import { copyFileSync, existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { copyFileSync, existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
 import { dirname } from "node:path";
 import { LIST_BASE_COLUMNS_REV, LIST_RUN_FIELDS } from "./catalog.mjs";
 import { CHOICES_REV, choiceCode } from "./compute.mjs";
 import { moveCostMeasure } from "./prices.mjs";
-import { migrateRecordList } from "./record-list.mjs";
+import { connectorColumns, insertConnectorColumns, migrateRecordList } from "./record-list.mjs";
 import { migrateListBaseColumns, migrateListFrozenColumns, validateBoard, BoardError } from "./query.mjs";
 
 const reservedIds = () => Object.keys(builtinBoards());
-/** 1 moved list migrations out of every query and onto open. 2 turned conversation lists into record lists. */
-export const BOARDS_REV = 2;
+/** 1 moved list migrations out of every query and onto open. 2 turned conversation lists into record lists. 3 brings back connector columns that 2 dropped. */
+export const BOARDS_REV = 3;
 
 /** In tab order. */
 export function builtinBoards() {
@@ -109,14 +109,21 @@ export function openBoards(path, database, ready = true, costKept = false) {
   let choicesRev = saved.choices_rev;
   let rev = saved.rev;
   const records = () => (ready ? database : false);
+  const before = saved.rev === 2 ? load(`${path}.before-rev-2`).boards : {};
   const migrate = () => {
     let migrated = false;
     for (const board of Object.values(boards)) {
       if (moveCostMeasure(board, costKept)) migrated = true;
+      // The rules board used to be built in. It is an ordinary board now, so it can be edited and deleted.
+      if (board.builtin && !reservedIds().includes(board.id)) {
+        board.builtin = false;
+        migrated = true;
+      }
       for (const component of board.components || []) {
         if (migrateListBaseColumns(component)) migrated = true;
         if (migrateListFrozenColumns(component, board.filter, records())) migrated = true;
-        if (ready && (rev ?? 0) < BOARDS_REV && migrateRecordList(component)) migrated = true;
+        if (ready && (rev ?? 0) < BOARDS_REV && migrateRecordList(component, board.filter)) migrated = true;
+        if (ready && (rev ?? 0) < BOARDS_REV && restoreConnectorColumns(component, board, before[board.id])) migrated = true;
         if ((choicesRev ?? 0) < CHOICES_REV && migrateChoiceFilters(component)) migrated = true;
       }
     }
@@ -124,13 +131,15 @@ export function openBoards(path, database, ready = true, costKept = false) {
       choicesRev = CHOICES_REV;
       migrated = true;
     }
-    if ((rev ?? 0) < BOARDS_REV) {
+    // Lists wait for the records, so the revision only moves once they were really converted.
+    if (ready && (rev ?? 0) < BOARDS_REV) {
       rev = BOARDS_REV;
       migrated = true;
     }
     return migrated;
   };
-  if (existsSync(path) && (saved.rev ?? 0) < BOARDS_REV) copyFileSync(path, `${path}.before-rev-${BOARDS_REV}`);
+  const backup = existsSync(path) && (saved.rev ?? 0) < BOARDS_REV;
+  if (backup) copyFileSync(path, `${path}.before-rev-${BOARDS_REV}`);
   const migrated = migrate();
   for (const [id, builtin] of Object.entries(builtinBoards())) {
     if (!boards[id]) boards[id] = builtin;
@@ -176,12 +185,19 @@ export function openBoards(path, database, ready = true, costKept = false) {
       }
       if (changed) persist(path, boards, choicesRev, rev);
     },
+    /** Adds a board made from a template. The board is checked as a whole first, so a failure leaves nothing behind. */
+    install(input) {
+      const next = validateBoard({ ...structuredClone(input), id: newBoardId(), builtin: false }, records());
+      persist(path, { ...boards, [next.id]: next }, choicesRev, rev);
+      boards[next.id] = next;
+      return structuredClone(next);
+    },
     copy(id) {
       const source = boards[id];
       if (!source) throw new BoardError("仪表盘不存在", 404);
       const next = validateBoard({
         ...structuredClone(source),
-        id: `board_${randomBytes(8).toString("hex")}`,
+        id: newBoardId(),
         title: `${source.title} 副本`,
         builtin: false,
       }, records());
@@ -227,6 +243,19 @@ function board(id, title, builtin, components, layout) {
   };
 }
 
+const newBoardId = () => `board_${randomBytes(8).toString("hex")}`;
+
+/** Revision 2 forgot which connector fields a list showed. The copy made before it still knows. */
+function restoreConnectorColumns(component, board, old) {
+  if (component?.presentation !== "list" || component.table !== "conversations" || !Array.isArray(component.columns)) return false;
+  if (component.columns.some((id) => String(id).startsWith("attr:"))) return false;
+  const past = (old?.components ?? []).find((item) => item.id === component.id && item.presentation === "list" && !item.table);
+  const added = past ? connectorColumns(past, old.filter ?? board.filter) : [];
+  if (!added.length) return false;
+  component.columns = insertConnectorColumns(component.columns, added);
+  return true;
+}
+
 function migrateChoiceFilters(component) {
   if (!component?.table || !Array.isArray(component.filter?.conditions)) return false;
   let changed = false;
@@ -250,11 +279,15 @@ function load(path) {
       rev: Number.isInteger(parsed.rev) ? parsed.rev : 0,
     };
   } catch {
+    // A damaged file is set aside instead of being overwritten, so its boards can still be recovered.
+    if (existsSync(path)) renameSync(path, `${path}.damaged-${Date.now()}`);
     return { boards: {}, choices_rev: 0, rev: 0 };
   }
 }
 
 function persist(path, boards, choicesRev = CHOICES_REV, rev = BOARDS_REV) {
   mkdirSync(dirname(path), { recursive: true });
-  writeFileSync(path, JSON.stringify({ rev, boards, choices_rev: choicesRev }));
+  const draft = `${path}.tmp`;
+  writeFileSync(draft, JSON.stringify({ rev, boards, choices_rev: choicesRev }));
+  renameSync(draft, path);
 }

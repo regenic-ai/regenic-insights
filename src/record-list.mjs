@@ -1,7 +1,8 @@
 import { LIST_ITEM_STATUSES, LIST_RUN_FIELDS, LIST_RUN_STATUSES, LIST_TABLE } from "./catalog.mjs";
 import { BOARD_FILTERS, fieldType, matches } from "./compute.mjs";
 import { CellError, isBlank, LinkValue, order, SelectValue, toText } from "./formula.mjs";
-import { addDays, addGrain, BoardError, bucketStart, isoDate, pageStart, utcFromZoned, zonedParts } from "./shared.mjs";
+import { testFilters } from "./filters.mjs";
+import { addDays, BoardError, isoDate, pageStart, relativeDays, utcFromZoned } from "./shared.mjs";
 
 const LIST_PAGE = 20;
 const ATTRIBUTE_KEY = /^[a-z][a-z0-9_]{0,31}$/;
@@ -22,11 +23,25 @@ export function isRecordList(component) {
   return component?.presentation === "list";
 }
 
+/** Connector columns of a list, as field ids of the conversations table. */
+export function connectorColumns(component, filter = {}) {
+  const source = component.source || filter.channel || "";
+  if (!source || !Array.isArray(component.columns)) return [];
+  return component.columns.filter((key) => ATTRIBUTE_KEY.test(key)).map((key) => `attr:${source}:${key}`);
+}
+
+/** Connector columns stand right after the channel. */
+export function insertConnectorColumns(columns, added) {
+  const at = columns.indexOf("channel") + 1;
+  return [...new Set([...columns.slice(0, at), ...added, ...columns.slice(at)])];
+}
+
 /** Old conversation lists become a conversations table preset. Already-current lists stay as they are. */
-export function migrateRecordList(component) {
+export function migrateRecordList(component, filter = {}) {
   if (component?.presentation !== "list" || component.table) return false;
   const base = Array.isArray(component.base_columns) ? component.base_columns : ["source", "item_status", "run", "last_activity", "result"];
   const fields = Array.isArray(component.table_fields) ? component.table_fields : [];
+  const connector = connectorColumns(component, filter);
   const columns = [];
   for (const key of base) {
     if (key === "source") columns.push("channel");
@@ -36,7 +51,7 @@ export function migrateRecordList(component) {
   for (const id of fields) if (!columns.includes(id)) columns.push(id);
   const tail = ["last_activity_at", "latest_run_result"].filter((id) => columns.includes(id));
   component.table = LIST_TABLE;
-  component.columns = [...columns.filter((id) => !tail.includes(id)), ...tail];
+  component.columns = insertConnectorColumns([...columns.filter((id) => !tail.includes(id)), ...tail], connector);
   component.sort = SORT_TO_FIELD[component.sort] ?? component.sort;
   component.time_field = component.in_range ? "last_activity_at" : "";
   delete component.dataset;
@@ -60,6 +75,7 @@ export function normalizeRecordList(input) {
   if (input.page_size != null && ![10, 20, 50, 100].includes(input.page_size)) throw new BoardError("列表的每页条数只能是 10、20、50 或 100");
   if (input.time_field != null && typeof input.time_field !== "string") throw new BoardError("时间字段不合法");
   if (input.source != null && typeof input.source !== "string") throw new BoardError("列表的渠道不合法");
+  if (input.view_id != null && typeof input.view_id !== "string") throw new BoardError("视图不合法");
   const conditions = input.filter?.conditions ?? [];
   if (!Array.isArray(conditions) || conditions.length > 10) throw new BoardError("最多 10 个筛选条件");
   return {
@@ -67,6 +83,7 @@ export function normalizeRecordList(input) {
     title: typeof input.title === "string" ? input.title.trim() : "",
     presentation: "list",
     table: input.table,
+    ...(input.view_id ? { view_id: input.view_id } : {}),
     columns: [...new Set(columns)],
     ...(input.sort ? { sort: input.sort } : {}),
     ...(input.sort_dir ? { sort_dir: input.sort_dir } : {}),
@@ -117,31 +134,12 @@ function declaredFields(database, source) {
   }
 }
 
-function withinDays(within, timezone, now) {
-  const parts = zonedParts(now, timezone);
-  const today = { year: Number(parts.year), month: Number(parts.month), day: Number(parts.day) };
-  const shift = (delta) => addDays(today.year, today.month, today.day, delta);
-  const monthStart = { year: today.year, month: today.month, day: 1 };
-  const nextMonth = addGrain(monthStart, "month");
-  if (within === "today") return [today, shift(1)];
-  if (within === "yesterday") return [shift(-1), today];
-  if (within === "this_week") {
-    const start = bucketStart(parts, "week");
-    return [start, addDays(start.year, start.month, start.day, 7)];
-  }
-  if (within === "last_7_days") return [shift(-6), shift(1)];
-  if (within === "last_30_days") return [shift(-29), shift(1)];
-  if (within === "this_month") return [monthStart, nextMonth];
-  const lastMonthEnd = addDays(today.year, today.month, 1, -1);
-  return [{ year: lastMonthEnd.year, month: lastMonthEnd.month, day: 1 }, monthStart];
-}
-
 function attributeMatches(raw, filter, timezone, now) {
   const text = raw == null ? "" : String(raw);
   const blank = text.trim() === "";
   if (typeof filter.empty === "boolean") return filter.empty ? blank : !blank;
   if (filter.within) {
-    const [start, end] = withinDays(filter.within, timezone, now);
+    const [start, end] = relativeDays(filter.within, timezone, now);
     if (DATE_VALUE.test(text)) return text >= isoDate(start) && text < isoDate(end);
     if (DATETIME_VALUE.test(text)) {
       const from = utcFromZoned(start.year, start.month, start.day, timezone).slice(0, 19);
@@ -237,12 +235,17 @@ function selectRows(engine, component, filter, range, database) {
     const test = (row) => (condition) => matches(engine.value(table.id, row, condition.field_id), OPERATORS[condition.operator] ?? condition.operator, condition.value, engine.timezone);
     rows = rows.filter((row) => (any ? component.filter.conditions.some(test(row)) : component.filter.conditions.every(test(row))));
   }
-  return { table, rows };
+  if (component.filters) rows = rows.filter(testFilters(engine, table.id, component.filters));
+  // A conversation list answers the recipe through its latest item; other tables say when a board filter does not reach them.
+  const notes = BOARD_FILTERS.filter(([name, column]) => filter[name] && !table.scope.includes(column) && !(table.id === LIST_TABLE && name === "recipe_id"))
+    .map(([, , label]) => `${label}筛选不作用在这个组件上`);
+  return { table, rows, notes };
 }
 
 function sortValue(engine, tableId, row, sort, database, source) {
   if (!sort || sort === "display_name" || sort === "title") return textOf(engine, engine.value(tableId, row, tableId === LIST_TABLE ? "display_name" : engine.table(tableId).primary.id)).toLowerCase();
-  if (sort.startsWith("attr:")) return attributeSortValue(database, source, sort.slice(5), attributesOf(row.raw)[sort.slice(5)]);
+  // A field id of the conversations table also starts with "attr:", followed by the channel.
+  if (sort.startsWith("attr:") && !engine.table(tableId).byId.has(sort)) return attributeSortValue(database, source, sort.slice(5), attributesOf(row.raw)[sort.slice(5)]);
   if (sort.startsWith("field:")) sort = sort.slice(6);
   if (row.state && Object.hasOwn(row.state, sort)) return row.state[sort];
   const value = engine.value(tableId, row, sort);
@@ -290,8 +293,27 @@ function compareRows(engine, tableId, sort, direction, left, right, database, so
   return (order(rightTime, leftTime, engine.timezone) ?? 0) || String(left.id).localeCompare(String(right.id));
 }
 
+/** Sorts by several fields in turn. Rows without a value come last in either direction, and equal rows keep a fixed order. */
+export function sortRecords(engine, tableId, rows, sorts) {
+  const read = (row, id) => {
+    const value = engine.value(tableId, row, id);
+    return value instanceof CellError || isBlank(value) ? null : value;
+  };
+  return [...rows].sort((left, right) => {
+    for (const { field_id: id, direction } of sorts) {
+      const a = read(left, id);
+      const b = read(right, id);
+      if (a == null && b == null) continue;
+      if (a == null || b == null) return a == null ? 1 : -1;
+      const delta = order(a, b, engine.timezone) ?? 0;
+      if (delta) return direction === "asc" ? delta : -delta;
+    }
+    return String(left.id).localeCompare(String(right.id));
+  });
+}
+
 function defaultSort(component, table) {
-  if (component.sort) return component.sort;
+  if (component.sort) return table.id === LIST_TABLE ? SORT_TO_FIELD[component.sort] ?? component.sort : component.sort;
   if (table.id === LIST_TABLE) return "last_activity_at";
   return table.time || table.primary.id;
 }
@@ -396,13 +418,15 @@ function genericRow(engine, table, row, columns) {
 
 /** Pages records of one table. Conversation lists keep the old row shape so the same card can draw them. */
 export function queryRecordList(engine, component, filter, range, offset, filters, database) {
-  const view = component.table ? component : migratedView(component);
-  const { table, rows: selected } = selectRows(engine, view, filter, range, database);
+  const view = component.table ? component : migratedView(component, filter);
+  const { table, rows: selected, notes } = selectRows(engine, view, filter, range, database);
   const rows = applyViewFilters(engine, table, selected, filters, range);
   const sort = defaultSort(view, table);
   const direction = defaultDir(view, sort);
   const source = view.source || filter.channel || "";
-  const ordered = [...rows].sort((left, right) => compareRows(engine, table.id, sort, direction, left, right, database, source));
+  const ordered = !component.sort && view.sorts?.length
+    ? sortRecords(engine, table.id, rows, view.sorts)
+    : [...rows].sort((left, right) => compareRows(engine, table.id, sort, direction, left, right, database, source));
   const size = view.page_size || LIST_PAGE;
   const start = pageStart(offset, ordered.length, size);
   const page = ordered.slice(start, start + size);
@@ -418,13 +442,14 @@ export function queryRecordList(engine, component, filter, range, offset, filter
     total: ordered.length,
     offset: start,
     limit: size,
+    ...(notes.length ? { note: notes.join(" ") } : {}),
     table: table.id,
     columns: columns.filter((id) => table.byId.has(id)).map((id) => {
       const field = table.byId.get(id);
       return { id, name: field.name, ...(field.type === "number" ? { numeric: true } : {}), ...(field.format ? { format: field.format } : {}) };
     }),
     rows: drawn,
-    ...(table.id === LIST_TABLE ? { fields: attributeFields(database, view.source || filter.channel || ""), table_fields: columns.filter((id) => LIST_RUN_FIELDS.includes(id) || !["channel", "item_status", "latest_run_status", "latest_run_at", "last_activity_at", "latest_run_result"].includes(id)).map((id) => {
+    ...(table.id === LIST_TABLE ? { fields: attributeFields(database, view.source || filter.channel || ""), table_fields: columns.filter((id) => !id.startsWith("attr:")).filter((id) => LIST_RUN_FIELDS.includes(id) || !["channel", "item_status", "latest_run_status", "latest_run_at", "last_activity_at", "latest_run_result"].includes(id)).map((id) => {
       const field = table.byId.get(id);
       const lost = engine.removed?.[`${table.id}/${id}`];
       return field ? { id, name: field.name, ...(fieldType(engine.schema, table.id, id) === "number" ? { numeric: true } : {}), ...(field.format ? { format: field.format } : {}) } : { id, name: lost ? `${lost}（已删除）` : "字段已不存在" };
@@ -437,9 +462,9 @@ function stateCell(value) {
   return typeof value === "number" ? { number: value } : { text: String(value) };
 }
 
-function migratedView(component) {
+function migratedView(component, filter) {
   const next = structuredClone(component);
-  migrateRecordList(next);
+  migrateRecordList(next, filter);
   return next;
 }
 

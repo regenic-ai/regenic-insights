@@ -22,13 +22,14 @@ import {
   SUMMARY_BOARD,
   tableMeasures,
 } from "./catalog.mjs";
-import { addDays, addGrain, BoardError, bucketStart, enumerateBuckets, isoDate, nearestRank, pageStart, resolveRange, utcFromZoned, zonedParts } from "./shared.mjs";
+import { addDays, BoardError, enumerateBuckets, isoDate, nearestRank, pageStart, relativeDays, resolveRange, utcFromZoned } from "./shared.mjs";
 import { createEngine, fieldType } from "./compute.mjs";
 import { addRunFields } from "./run-fields.mjs";
 import { CellError, isBlank, order } from "./formula.mjs";
 import { locateMeasureRows, queryMeasureComponent } from "./measure-table.mjs";
 import { isRecordList, migrateRecordList, normalizeRecordList, queryRecordList } from "./record-list.mjs";
 import { locateTableRows, normalizeTableComponent, queryTableComponent } from "./table-query.mjs";
+import { withView } from "./views.mjs";
 
 export { BoardError, nearestRank, resolveRange };
 
@@ -97,6 +98,7 @@ export function validateBoard(input, database) {
       ...(filter.channel ? { channel: filter.channel } : {}),
       ...(filter.recipe_id ? { recipe_id: filter.recipe_id } : {}),
     },
+    ...(typeof input.template?.id === "string" && Number.isInteger(input.template.version) ? { template: { id: input.template.id, version: input.template.version } } : {}),
     components: components.map(normalizeComponent),
     layout: input.layout.map((cell) => ({
       component_id: cell.component_id,
@@ -108,8 +110,11 @@ export function validateBoard(input, database) {
   };
 }
 
-/** `definitions` holds the table definitions; pass a ready engine through `engineFor` to reuse rows across queries. */
-export function queryBoard(database, board, now = new Date(), definitions, engineFor = defaultEngine) {
+/**
+ * `definitions` holds the table definitions; pass a ready engine through `engineFor` to reuse rows across queries.
+ * `viewOf` finds the saved view a component refers to.
+ */
+export function queryBoard(database, board, now = new Date(), definitions, engineFor = defaultEngine, viewOf = noView) {
   const views = board.list_views && typeof board.list_views === "object" && !Array.isArray(board.list_views)
     ? board.list_views
     : {};
@@ -122,10 +127,12 @@ export function queryBoard(database, board, now = new Date(), definitions, engin
     timezone: range.timezone,
     components: valid.components.map((component) => ({
       id: component.id,
-      result: queryComponent(database, component, valid.filter, now, views[component.id], engine),
+      result: queryComponent(database, withView(component, viewOf), valid.filter, now, views[component.id], engine),
     })),
   };
 }
+
+const noView = () => null;
 
 function defaultEngine(database, definitions, now, timezone, board) {
   const data = definitions ?? { tables: [], system: {} };
@@ -140,10 +147,12 @@ function lazyEngine(database, definitions, now, filter, range, engineFor) {
   return () => (engine ??= engineFor(database, definitions, now, range.timezone, board));
 }
 
-export function queryDetail(database, board, body, now = new Date(), definitions, engineFor = defaultEngine) {
+export function queryDetail(database, board, body, now = new Date(), definitions, engineFor = defaultEngine, viewOf = noView) {
   const valid = validateBoard(board, database);
-  const component = valid.components.find((item) => item.id === body.component_id);
-  if (!component) throw new BoardError("组件不存在", 404);
+  const found = valid.components.find((item) => item.id === body.component_id);
+  if (!found) throw new BoardError("组件不存在", 404);
+  const component = withView(found, viewOf);
+  if (component.view_error) throw new BoardError(component.view_error);
   const range = resolveRange(valid.filter, now);
   const engine = lazyEngine(database, definitions, now, valid.filter, range, engineFor);
   const offset = Math.max(0, Number(body.offset) || 0);
@@ -190,14 +199,14 @@ export function recipeSummary(database, recipeId, timezone, now = new Date()) {
   };
 }
 
-export function queryList(database, board, body, now = new Date(), definitions, engineFor = defaultEngine) {
+export function queryList(database, board, body, now = new Date(), definitions, engineFor = defaultEngine, viewOf = noView) {
   const valid = validateBoard(board, database);
   const component = valid.components.find((item) => item.id === body.component_id);
   if (!component) throw new BoardError("组件不存在", 404);
   if (component.presentation !== "list" && !(component.table && component.presentation === "table")) throw new BoardError("这个组件不分页");
   const range = resolveRange(valid.filter, now);
   const engine = lazyEngine(database, definitions, now, valid.filter, range, engineFor);
-  return queryComponent(database, component, valid.filter, now, body, engine);
+  return queryComponent(database, withView(component, viewOf), valid.filter, now, body, engine);
 }
 
 function columnFilters(raw) {
@@ -493,6 +502,7 @@ function listRow(row) {
 
 function queryComponent(database, component, filter, now, listView, engine) {
   const view = listView && typeof listView === "object" ? listView : {};
+  if (component.view_error) return { presentation: component.presentation, style: "empty", error: component.view_error };
   if (component.presentation === "list") {
     try {
       return queryRecordList(engine(), component, filter, resolveRange(filter, now), view.offset, columnFilters(view.filters), database);
@@ -1284,25 +1294,6 @@ function expandEnumChoices(database, source, filters) {
   return expanded;
 }
 
-function withinDays(within, timezone, now) {
-  const parts = zonedParts(now, timezone);
-  const today = { year: Number(parts.year), month: Number(parts.month), day: Number(parts.day) };
-  const shift = (delta) => addDays(today.year, today.month, today.day, delta);
-  const monthStart = { year: today.year, month: today.month, day: 1 };
-  const nextMonth = addGrain(monthStart, "month");
-  if (within === "today") return [today, shift(1)];
-  if (within === "yesterday") return [shift(-1), today];
-  if (within === "this_week") {
-    const start = bucketStart(parts, "week");
-    return [start, addDays(start.year, start.month, start.day, 7)];
-  }
-  if (within === "last_7_days") return [shift(-6), shift(1)];
-  if (within === "last_30_days") return [shift(-29), shift(1)];
-  if (within === "this_month") return [monthStart, nextMonth];
-  const lastMonthEnd = addDays(today.year, today.month, 1, -1);
-  return [{ year: lastMonthEnd.year, month: lastMonthEnd.month, day: 1 }, monthStart];
-}
-
 function applyAttributeFilters(where, params, filters, timezone = "UTC", now = new Date()) {
   for (const [key, filter] of Object.entries(filters || {})) {
     if (!ATTRIBUTE_KEY.test(key)) continue;
@@ -1310,7 +1301,7 @@ function applyAttributeFilters(where, params, filters, timezone = "UTC", now = n
     if (typeof filter.empty === "boolean") {
       where.push(filter.empty ? `(${value} IS NULL OR trim(${value}) = '')` : `(${value} IS NOT NULL AND trim(${value}) <> '')`);
     } else if (filter.within) {
-      const [start, end] = withinDays(filter.within, timezone, now);
+      const [start, end] = relativeDays(filter.within, timezone, now);
       where.push(`((${value} GLOB '[0-9][0-9][0-9][0-9]-[0-9][0-9]-[0-9][0-9]' AND ${value} >= ? AND ${value} < ?)` +
         ` OR (${value} GLOB '[0-9][0-9][0-9][0-9]-[0-9][0-9]-[0-9][0-9]T[0-9][0-9]:[0-9][0-9]:[0-9][0-9]*Z'` +
         ` AND substr(${value}, 1, 19) >= ? AND substr(${value}, 1, 19) < ?))`);
