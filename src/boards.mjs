@@ -113,6 +113,10 @@ export function openBoards(path, database, ready = true, costKept = false) {
   const migrate = () => {
     let migrated = false;
     for (const board of Object.values(boards)) {
+      if (!Number.isInteger(board.revision) || board.revision < 1) {
+        board.revision = 1;
+        migrated = true;
+      }
       if (moveCostMeasure(board, costKept)) migrated = true;
       // The rules board used to be built in. It is an ordinary board now, so it can be edited and deleted.
       if (board.builtin && !reservedIds().includes(board.id)) {
@@ -140,11 +144,15 @@ export function openBoards(path, database, ready = true, costKept = false) {
   };
   const backup = existsSync(path) && (saved.rev ?? 0) < BOARDS_REV;
   if (backup) copyFileSync(path, `${path}.before-rev-${BOARDS_REV}`);
-  const migrated = migrate();
+  let migrated = migrate();
   for (const [id, builtin] of Object.entries(builtinBoards())) {
     if (!boards[id]) boards[id] = builtin;
     boards[id].id = id;
     boards[id].builtin = true;
+    if (!Number.isInteger(boards[id].revision) || boards[id].revision < 1) {
+      boards[id].revision = 1;
+      migrated = true;
+    }
   }
   if (migrated) persist(path, boards, choicesRev, rev);
   return {
@@ -160,8 +168,16 @@ export function openBoards(path, database, ready = true, costKept = false) {
     get(id) {
       return boards[id] ? structuredClone(boards[id]) : null;
     },
-    save(input) {
-      const board = validateBoard(input, records());
+    save(input, expectedRevision, requireRevision = false) {
+      const current = boards[input?.id];
+      const wanted = expectedRevision ?? input?.revision;
+      if (current && wanted == null && requireRevision) {
+        throw new BoardError("保存仪表盘要带上打开时的版本号", 428, "revision_required");
+      }
+      if (current && wanted !== current.revision) {
+        throw new BoardError("这个仪表盘刚刚在别处改过。请重新打开后再修改", 409, "revision_conflict", { current: structuredClone(current) });
+      }
+      const board = validateBoard({ ...input, revision: current ? current.revision + 1 : 1 }, records());
       if (reservedIds().includes(board.id)) {
         board.builtin = true;
       } else if (board.builtin) {
@@ -187,7 +203,7 @@ export function openBoards(path, database, ready = true, costKept = false) {
     },
     /** Adds a board made from a template. The board is checked as a whole first, so a failure leaves nothing behind. */
     install(input) {
-      const next = validateBoard({ ...structuredClone(input), id: newBoardId(), builtin: false }, records());
+      const next = validateBoard({ ...structuredClone(input), id: newBoardId(), builtin: false, revision: 1 }, records());
       persist(path, { ...boards, [next.id]: next }, choicesRev, rev);
       boards[next.id] = next;
       return structuredClone(next);
@@ -200,6 +216,7 @@ export function openBoards(path, database, ready = true, costKept = false) {
         id: newBoardId(),
         title: `${source.title} 副本`,
         builtin: false,
+        revision: 1,
       }, records());
       boards[next.id] = next;
       persist(path, boards, choicesRev, rev);
@@ -214,9 +231,9 @@ export function openBoards(path, database, ready = true, costKept = false) {
     reset(id) {
       const builtin = builtinBoards()[id];
       if (!builtin) throw new BoardError("只有内置仪表盘可以重置");
-      boards[id] = builtin;
+      boards[id] = { ...builtin, revision: (boards[id]?.revision ?? 1) + 1 };
       persist(path, boards, choicesRev, rev);
-      return structuredClone(builtin);
+      return structuredClone(boards[id]);
     },
   };
 }
@@ -228,6 +245,7 @@ function board(id, title, builtin, components, layout) {
     id,
     title,
     builtin,
+    revision: 1,
     filter: {
       range: { kind: "relative", preset: "last_7_days" },
       timezone: "",

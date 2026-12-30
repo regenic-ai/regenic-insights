@@ -1,6 +1,6 @@
 # 通用仪表盘技术设计
 
-- **状态**：协作基线。数据集目录、视图、统一查询和模板安装已实现，接口见 [`DESIGN.md`](DESIGN.md)。`FilterGroup` 已用于视图和查询，`LayoutSpec`、`PermissionSpec`、仪表盘 revision 和透视视图还没有做
+- **状态**：协作基线。数据集目录、视图、统一查询声明和模板安装已实现，接口见 [`DESIGN.md`](DESIGN.md)。仪表盘 revision、缺失字段降级和组件查询适配已实现，`LayoutSpec`、`PermissionSpec` 和透视视图还没有做
 - **对应产品文档**：[`PRODUCT-FRAMEWORK.md`](PRODUCT-FRAMEWORK.md)
 - **对应验收文档**：[`ACCEPTANCE.md`](ACCEPTANCE.md)
 - **当前实现基线**：`src/main.mjs`、`src/catalog.mjs`、`src/boards.mjs`、`src/query.mjs`、`src/tables.mjs`、`src/tables-api.mjs`
@@ -215,6 +215,8 @@ interface DashboardComponent {
   style?: ComponentStyle;
 }
 ```
+
+现有 `boards.json` 仍保留旧组件字段以兼容内置仪表盘和页面渲染器。查询结果同时返回 `query` 声明，将旧的 `dataset`、`table`、`measure`、`series`、`split` 和 `group_by` 统一为 `dataset_id`、`measures`、`dimensions`、`filters` 与时间字段。新代码应优先读取这份声明，旧渲染器可以继续消费原有字段。
 
 `ComponentStyle` 至少包括数字格式、颜色主题、图例可见性、空值文案、列宽和排序。样式不能改变查询口径。
 

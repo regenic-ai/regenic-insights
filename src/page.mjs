@@ -1116,6 +1116,7 @@ function syncEdits(component) {
 function draft(savedOnly) {
   return {
     id: current.id,
+    revision: current.revision,
     title: current.title,
     builtin: current.builtin,
     filter: {
@@ -1146,7 +1147,10 @@ async function saveNow() {
     toast(result.error);
   } else {
     saveState = "saved";
-    if (saved) saved._savedRecipe = result.filter && result.filter.recipe_id;
+    if (saved) {
+      saved._savedRecipe = result.filter && result.filter.recipe_id;
+      saved.revision = result.revision;
+    }
   }
   paintSync();
 }

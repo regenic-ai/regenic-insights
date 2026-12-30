@@ -71,14 +71,43 @@ export function missingFields(view, engine) {
 }
 
 /**
+ * Keeps a saved view readable after fields are deleted. Display columns remain as empty columns,
+ * while sort, grouping, time and filter clauses that cannot be evaluated are removed.
+ */
+export function degradeView(view, engine) {
+  const table = engine.schema.get(view.dataset_id);
+  const exists = (id) => Boolean(table?.byId.has(id));
+  const missing = missingFields(view, engine);
+  const keepFilters = (group) => ({
+    logic: group?.logic === "or" ? "or" : "and",
+    items: (group?.items ?? []).flatMap((item) => {
+      if (Array.isArray(item?.items)) {
+        const nested = keepFilters(item);
+        return nested.items.length ? [nested] : [];
+      }
+      return exists(item?.field_id) ? [item] : [];
+    }),
+  });
+  return {
+    ...view,
+    sorts: (view.sorts ?? []).filter((item) => exists(item.field_id)),
+    group_by: (view.group_by ?? []).filter(exists),
+    ...(view.time_field && exists(view.time_field) ? { time_field: view.time_field } : { time_field: undefined }),
+    filters: keepFilters(view.filters),
+    missing_fields: missing,
+  };
+}
+
+/**
  * A component that names a view takes its records from it: conditions, columns and order. The view itself never changes here.
  * What the component sets for itself, such as a sort picked in the header, only affects that component.
  */
-export function withView(component, viewOf) {
+export function withView(component, viewOf, engine = null) {
   if (!component.view_id) return component;
-  const view = viewOf(component.view_id);
-  if (!view) return { ...component, view_error: "引用的视图已经删除，请编辑组件重新选择" };
-  if (view.dataset_id !== component.table) return { ...component, view_error: "引用的视图不属于这个数据集，请编辑组件重新选择" };
+  const raw = viewOf(component.view_id);
+  if (!raw) return { ...component, view_error: "引用的视图已经删除，请编辑组件重新选择" };
+  if (raw.dataset_id !== component.table) return { ...component, view_error: "引用的视图不属于这个数据集，请编辑组件重新选择" };
+  const view = engine ? degradeView(raw, engine) : raw;
   if (component.presentation !== "list") return { ...component, filters: view.filters, ...(component.time_field == null && view.time_field ? { time_field: view.time_field } : {}) };
   return {
     ...component,

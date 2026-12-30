@@ -2,6 +2,7 @@ import { DATASETS, MEASURE_INFO, MEASURES } from "./catalog.mjs";
 import { dependencies, DIRECTIONS, fieldType, ITEM_STATUS, RUN_STATUS, TRIGGERS } from "./compute.mjs";
 import { FILTER_OPERATORS } from "./filters.mjs";
 import { MEASURE_TIME } from "./measure-table.mjs";
+import { componentQuery } from "./component-query.mjs";
 import { BoardError } from "./shared.mjs";
 import { languageOf, words } from "./words.mjs";
 
@@ -182,7 +183,33 @@ function recommend(engine, table, fields, locale) {
 
 /** Fields a saved component reads, as `{ dataset_id, field_id }`. Templates list their needs from this, so the two cannot drift apart. */
 export function componentFields(component, spec) {
-  const at = (dataset, ids) => ids.filter(Boolean).map((id) => ({ dataset_id: dataset, field_id: id }));
+  const query = componentQuery(component);
+  if (query) {
+    const at = (dataset, ids) => [...new Set(ids.filter(Boolean))].map((id) => ({ dataset_id: dataset, field_id: id }));
+    const filters = [];
+    const visit = (group) => {
+      for (const item of group?.items ?? []) {
+        if (Array.isArray(item?.items)) visit(item);
+        else if (item?.field_id) filters.push(item.field_id);
+      }
+    };
+    visit(query.filters);
+    const fields = [
+      ...(component.table ? [] : [MEASURE_TIME[query.dataset_id]]),
+      query.time_field,
+      ...(query.dimensions ?? []).map((item) => item.field_id),
+      ...filters,
+      ...(query.columns ?? []),
+      ...query.measures.flatMap((id) => {
+        const [operator, field] = id.split(":");
+        if (field) return [field];
+        const measure = spec[id];
+        return [...(measure?.series ?? []), ...(measure?.filter ?? [])].map((part) => part.field_id);
+      }),
+    ];
+    return at(query.dataset_id, fields);
+  }
+  const at = (dataset, ids) => [...new Set(ids.filter(Boolean))].map((id) => ({ dataset_id: dataset, field_id: id }));
   if (component.table) {
     return at(component.table, [component.time_field, ...(component.presentation === "list" ? component.columns ?? [] : []), ...(component.series ?? []).map((item) => item.field_id), ...(component.group_by ?? []).map((item) => item.field_id), ...(component.filter?.conditions ?? []).map((item) => item.field_id)]);
   }

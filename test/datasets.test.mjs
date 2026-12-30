@@ -10,7 +10,7 @@ import { handleCatalog, legacyCatalog } from "../src/catalog-api.mjs";
 import { catalog } from "../src/catalog.mjs";
 import { createEngine } from "../src/compute.mjs";
 import { drilldown, queryDataset } from "../src/dataset-query.mjs";
-import { describeDataset, listDatasets } from "../src/datasets.mjs";
+import { componentFields, describeDataset, listDatasets } from "../src/datasets.mjs";
 import { measureCatalog } from "../src/measures.mjs";
 import { queryBoard, queryList } from "../src/query.mjs";
 import { openStore } from "../src/store.mjs";
@@ -108,6 +108,42 @@ test("every recommendation can be added to a board and computed", () => lab(({ s
     const board = { id: "b", title: "板", filter: { range: { kind: "relative", preset: "last_7_days" }, timezone: "UTC" }, components: recommendations.map((item) => item.component), layout: recommendations.map((item, at) => ({ component_id: item.id, x: 0, y: at * 4, w: 6, h: 4 })) };
     for (const { id: component, result } of queryBoard(store.database, board, now, tables.data).components) assert.equal(result.error, undefined, `${dataset.id} ${component}`);
   }
+}));
+
+test("legacy components publish one query declaration", () => lab(({ store, tables, engine }) => {
+  const table = tables.createTable("目标").id;
+  const amount = tables.saveField(table, { name: "金额", type: "number" }, engine().schema).id;
+  const day = tables.saveField(table, { name: "日期", type: "date" }, engine().schema).id;
+  const board = {
+    id: "query_model",
+    title: "查询模型",
+    filter: { range: { kind: "relative", preset: "last_7_days" }, timezone: "UTC" },
+    components: [{
+      id: "chart",
+      title: "金额",
+      table,
+      series: [{ field_id: amount, rollup: "SUM" }],
+      group_by: [{ field_id: day, grain: "day" }],
+      time_field: day,
+      filter: { conjunction: "or", conditions: [{ field_id: amount, operator: "isGreater", value: 1 }] },
+      presentation: "bar",
+    }],
+    layout: [{ component_id: "chart", x: 0, y: 0, w: 6, h: 4 }],
+  };
+  const component = queryBoard(store.database, board, now, tables.data).components[0];
+  assert.deepEqual(component.query, {
+    dataset_id: table,
+    measures: [`sum:${amount}`],
+    dimensions: [{ field_id: day, grain: "day" }],
+    time_field: day,
+    grain: "day",
+    filters: { logic: "or", items: [{ field_id: amount, operator: "gt", value: 1 }] },
+    presentation: "bar",
+  });
+  assert.deepEqual(componentFields(board.components[0], {}), [
+    { dataset_id: table, field_id: day },
+    { dataset_id: table, field_id: amount },
+  ]);
 }));
 
 test("the older catalog and the new ones describe the same measures", () => lab(({ engine }) => {
@@ -246,6 +282,36 @@ test("two windows cannot overwrite each other's view", () => lab(({ root, engine
   assert.ok(engine());
 }));
 
+test("dashboard revisions reject stale saves", () => lab(({ boards }) => {
+  const made = boards.save({
+    id: "board_revision", title: "板", builtin: false,
+    filter: { range: { kind: "relative", preset: "last_7_days" }, timezone: "UTC" },
+    components: [], layout: [],
+  });
+  assert.equal(made.revision, 1);
+  const next = boards.save({ ...made, title: "新板" }, made.revision, true);
+  assert.equal(next.revision, 2);
+  assert.throws(() => boards.save({ ...made, title: "旧板" }, made.revision, true), code("revision_conflict", 409));
+  assert.throws(() => boards.save({ ...next, revision: undefined, title: "无版本" }, undefined, true), code("revision_required", 428));
+}));
+
+test("older dashboard files receive revision one on open", () => lab(({ root }) => {
+  const path = join(root, "old-boards.json");
+  writeFileSync(path, JSON.stringify({ boards: {
+    old: {
+      id: "old",
+      title: "旧板",
+      builtin: false,
+      filter: { range: { kind: "relative", preset: "last_7_days" }, timezone: "UTC" },
+      components: [],
+      layout: [],
+    },
+  } }));
+  const migrated = openBoards(path).get("old");
+  assert.equal(migrated.revision, 1);
+  assert.equal(JSON.parse(readFileSync(path, "utf8")).boards.old.revision, 1);
+}));
+
 test("components read their view, and deleting it names them first", () => lab(({ store, tables, engine, views, boards, call }) => {
   fill(store);
   const view = views.create({ dataset_id: "work_runs", name: "失败的", kind: "list", columns: ["status", "output_tokens"], filters: { logic: "and", items: [{ field_id: "status", operator: "equals", value: "failed" }] }, sorts: [{ field_id: "created_at", direction: "desc" }] }, engine());
@@ -271,9 +337,11 @@ test("a view keeps the place of a deleted field and says its name", () => lab(({
   const { id } = tables.saveField(table, { name: "金额", type: "number" }, engine().schema);
   tables.addRow(table, { [id]: 3 });
   const first = engine().table(table).primary.id;
-  const view = call("POST", "/api/views", { dataset_id: table, name: "表", columns: [first, id] });
+  const time = tables.saveField(table, { name: "时间", type: "date" }, engine().schema).id;
+  const view = call("POST", "/api/views", { dataset_id: table, name: "表", columns: [first, id], sorts: [{ field_id: id, direction: "desc" }], time_field: time });
   tables.removeField(table, id, engine().schema);
-  assert.deepEqual(call("GET", `/api/views/${view.id}`).missing_fields, [{ id, name: "金额" }]);
+  tables.removeField(table, time, engine().schema);
+  assert.deepEqual(call("GET", `/api/views/${view.id}`).missing_fields, [{ id, name: "金额" }, { id: time, name: "时间" }]);
   const answer = queryDataset(engine(), { view_id: view.id }, { viewOf: views.find });
   assert.deepEqual([answer.schema[1].missing, answer.schema[1].label, answer.rows.length], [true, "金额", 1]);
   assert.match(answer.warnings[0], /「金额」已经删除/);
@@ -408,6 +476,12 @@ test("the server answers the new routes, keeps the older ones and says when it i
     const made = await ask("POST", "/api/templates/conversations/install", {});
     assert.equal(made.status, 200);
     assert.equal((await ask("GET", "/api/boards")).body.some((board) => board.id === made.body.id), true);
+    const savedBoard = await ask("PUT", `/api/boards/${made.body.id}`, { ...made.body, title: "会话新版", revision: made.body.revision });
+    assert.equal(savedBoard.body.revision, made.body.revision + 1);
+    const staleBoard = await ask("PUT", `/api/boards/${made.body.id}`, { ...made.body, title: "旧版" });
+    assert.deepEqual([staleBoard.status, staleBoard.body.code, staleBoard.body.current.title], [409, "revision_conflict", "会话新版"]);
+    const missingBoard = await ask("PUT", `/api/boards/${made.body.id}`, { ...savedBoard.body, revision: undefined });
+    assert.deepEqual([missingBoard.status, missingBoard.body.code], [428, "revision_required"]);
     assert.deepEqual((await ask("POST", "/api/query", "{ broken")).body.code, "invalid_json");
     assert.equal((await ask("POST", "/api/query", { dataset_id: "work_runs", timezone: "Mars/One" })).body.code, "invalid_timezone");
   } finally {

@@ -449,7 +449,7 @@ interface Board {
 | GET | `/api/views/:id/usage` | 删除前查看哪些组件用到这个视图 |
 | GET | `/api/templates[/:id]` | 仪表盘模板，带版本、所需数据集和字段，以及现在缺哪些。`operations` 还不能安装 |
 | POST | `/api/templates/:id/install` | 按模板新建一份独立的仪表盘。缺数据集或字段时拒绝，不写入 |
-| PUT | `/api/boards/:id` | 新建或整块替换。校验第 7.3、7.4 节，不合法则拒绝，不写入半份。`automation` 与 `conversations` 只能替换内容，不能改 id，也不能被新建接口占用 |
+| PUT | `/api/boards/:id` | 新建或整块替换。已有仪表盘必须带 `revision` 或 `If-Match`，版本不一致返回 409 `revision_conflict`，缺少版本返回 428 `revision_required`。校验第 7.3、7.4 节，不合法则拒绝，不写入半份。`automation` 与 `conversations` 只能替换内容，不能改 id，也不能被新建接口占用 |
 | POST | `/api/boards/:id/copy` | 复制成一块新仪表盘，新 id，`builtin` 为假 |
 | DELETE | `/api/boards/:id` | 删除自建仪表盘。内置仪表盘拒绝删除 |
 | POST | `/api/boards/:id/reset` | 把内置仪表盘恢复成第 7.5 节。自建仪表盘拒绝 |

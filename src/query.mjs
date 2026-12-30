@@ -30,6 +30,7 @@ import { locateMeasureRows, queryMeasureComponent } from "./measure-table.mjs";
 import { isRecordList, migrateRecordList, normalizeRecordList, queryRecordList } from "./record-list.mjs";
 import { locateTableRows, normalizeTableComponent, queryTableComponent } from "./table-query.mjs";
 import { withView } from "./views.mjs";
+import { componentQuery } from "./component-query.mjs";
 
 export { BoardError, nearestRank, resolveRange };
 
@@ -88,6 +89,7 @@ export function validateBoard(input, database) {
   }
   return {
     id: input.id,
+    revision: Number.isInteger(input.revision) && input.revision > 0 ? input.revision : 1,
     title: input.title.trim(),
     builtin: input.builtin === true,
     filter: {
@@ -125,10 +127,14 @@ export function queryBoard(database, board, now = new Date(), definitions, engin
     from: range.from,
     to: range.to,
     timezone: range.timezone,
-    components: valid.components.map((component) => ({
-      id: component.id,
-      result: queryComponent(database, withView(component, viewOf), valid.filter, now, views[component.id], engine),
-    })),
+    components: valid.components.map((component) => {
+      const resolved = withView(component, viewOf, component.view_id ? engine() : null);
+      return {
+        id: component.id,
+        query: componentQuery(resolved),
+        result: queryComponent(database, resolved, valid.filter, now, views[component.id], engine),
+      };
+    }),
   };
 }
 
@@ -151,10 +157,10 @@ export function queryDetail(database, board, body, now = new Date(), definitions
   const valid = validateBoard(board, database);
   const found = valid.components.find((item) => item.id === body.component_id);
   if (!found) throw new BoardError("组件不存在", 404);
-  const component = withView(found, viewOf);
-  if (component.view_error) throw new BoardError(component.view_error);
   const range = resolveRange(valid.filter, now);
   const engine = lazyEngine(database, definitions, now, valid.filter, range, engineFor);
+  const component = withView(found, viewOf, engine());
+  if (component.view_error) throw new BoardError(component.view_error);
   const offset = Math.max(0, Number(body.offset) || 0);
   const limit = Math.min(100, Math.max(1, Number(body.limit) || 50));
   const items = component.table
@@ -206,7 +212,7 @@ export function queryList(database, board, body, now = new Date(), definitions, 
   if (component.presentation !== "list" && !(component.table && component.presentation === "table")) throw new BoardError("这个组件不分页");
   const range = resolveRange(valid.filter, now);
   const engine = lazyEngine(database, definitions, now, valid.filter, range, engineFor);
-  return queryComponent(database, withView(component, viewOf), valid.filter, now, body, engine);
+  return queryComponent(database, withView(component, viewOf, engine()), valid.filter, now, body, engine);
 }
 
 function columnFilters(raw) {

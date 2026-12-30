@@ -79,7 +79,8 @@ const server = createServer(async (request, response) => {
       const id = decodeURIComponent(matched[1]);
       const action = matched[2];
       if (request.method === "PUT" && !action) {
-        send(response, 200, boards.save({ ...JSON.parse(await readBody(request)), id }));
+        const body = JSON.parse(await readBody(request));
+        send(response, 200, boards.save({ ...body, id }, boardRevision(body, request.headers["if-match"]), true));
         return;
       }
       if (request.method === "POST" && action === "copy") {
@@ -390,6 +391,12 @@ function readBody(request) {
 async function readJson(request) {
   const value = JSON.parse(await readBody(request));
   return value && typeof value === "object" ? value : {};
+}
+
+function boardRevision(body, ifMatch) {
+  if (Number.isInteger(body?.revision)) return body.revision;
+  const text = String(ifMatch ?? "").replace(/^W\//, "").replaceAll('"', "").trim();
+  return /^\d+$/.test(text) ? Number(text) : undefined;
 }
 
 function delay(ms) {

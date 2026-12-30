@@ -8,7 +8,7 @@ import { resolveMeasure } from "./measures.mjs";
 import { sortRecords } from "./record-list.mjs";
 import { BoardError, enumerateBuckets, relativeDays, utcFromZoned } from "./shared.mjs";
 import { groupKey, measureRows, selectTableRows, toDetail, unpricedNote, unusableNote } from "./table-query.mjs";
-import { cleanView } from "./views.mjs";
+import { cleanView, degradeView } from "./views.mjs";
 
 const GRAINS = ["day", "week", "month"];
 const MAX_MEASURES = 8;
@@ -72,7 +72,7 @@ function planOf(engine, request, { viewOf = () => null, locale = "zh", preview =
     const [series] = measure.spec.series ?? [];
     return { ...measure, column: series ? { rollup: series.rollup, field_id: series.field_id, format: measure.number_format ?? null } : { rollup: "COUNT" } };
   });
-  const dimensions = listOf(request.dimensions, 2, "分组字段").map((item) => engine.field(id, item));
+  const dimensions = listOf(request.dimensions ?? view?.group_by, 2, "分组字段").map((item) => engine.field(id, item));
   if (dimensions.length && !measures.length) throw invalid("按字段分组时至少要选一个指标");
   if (time?.grain && dimensions.length > 1) throw invalid("按时间拆分时最多再选一个分组字段");
   const { group: global, ignored } = applicable(request.global_filters, table);
@@ -80,6 +80,7 @@ function planOf(engine, request, { viewOf = () => null, locale = "zh", preview =
   for (const condition of conditionsOf(filters)) engine.field(id, condition.field_id);
   return {
     request, view, table, time, measures, dimensions, filters, ignored, locale,
+    missing_fields: view?.missing_fields ?? [],
     sorts: sortsOf(request, view),
     limit: whole(request.limit, 1, preview ? PREVIEW_ROWS : MAX_LIMIT, Math.min(view?.page_size ?? DETAIL_ROWS, preview ? PREVIEW_ROWS : MAX_LIMIT)),
     offset: whole(request.offset, 0, Infinity, 0),
@@ -91,7 +92,7 @@ function viewFor(engine, request, viewOf) {
   if (request.view_id == null) return null;
   const view = viewOf(request.view_id);
   if (!view) throw new BoardError("这个视图已经不存在", 404, "view_not_found");
-  return view;
+  return degradeView(view, engine);
 }
 
 /** `{ from, to }` or `{ relative }`, with a field and a grain. Relative days are worked out in the time zone of the query. */
@@ -299,7 +300,10 @@ function finish(engine, plan, { freshness = null }, { blank, warnings, ...result
     freshness: table.system ? freshness : { state: "ready", updated_at: null, source: "local" },
     applied_filters: plan.filters,
     ignored_filters: plan.ignored,
-    warnings: [...new Set(warnings)],
+    warnings: [...new Set([
+      ...warnings,
+      ...plan.missing_fields.map((field) => `「${field.name || field.id}」已经删除，相关排序、分组、时间或筛选已停用。`),
+    ])],
     ...(empty ? { empty } : {}),
   };
 }
