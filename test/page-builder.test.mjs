@@ -48,7 +48,7 @@ function lab(run) {
 const plain = (value) => JSON.parse(JSON.stringify(value));
 
 test("every dataset opens on a chart that works, in every style", () => lab(({ page, details, works }) => {
-  for (const id of Object.keys(details)) for (const type of ["number", "bar", "line", "pie", "table"]) for (const metric of details[id].metrics) {
+  for (const id of Object.keys(details)) for (const type of ["number", "progress", "bar", "line", "pie", "table", "pivot"]) for (const metric of details[id].metrics) {
     const spec = page.settleSpec({ ...page.startSpec(id), type, metrics: [{ metric: metric.id }] });
     const { component, problem } = page.chartOf(spec);
     assert.equal(problem, undefined);
@@ -78,4 +78,31 @@ test("a built-in measure keeps its own conditions once filters are added", () =>
   const again = page.specOf(plain(component));
   assert.deepEqual(plain(again.metrics), [{ metric: "completed_count" }]);
   assert.deepEqual(plain(again.filters.items), [{ field_id: "recipe_id", operator: "equals", value: "recipe-1" }]);
+}));
+
+test("pivots, rankings, targets and clicks survive being opened again", () => lab(({ page, own, works }) => {
+  const again = (component) => plain(page.chartOf(page.specOf(plain(component))).component);
+  const made = (change) => {
+    const spec = page.startSpec("work_runs");
+    Object.assign(spec, change);
+    const { component, problem } = page.chartOf(page.settleSpec(spec));
+    assert.equal(problem, undefined);
+    assert.equal(works(plain(component)).error, undefined, JSON.stringify(component));
+    assert.deepEqual(again(component), plain(component));
+    return plain(component);
+  };
+  const pivot = made({ type: "pivot", by: [{ field_id: "channel" }, { field_id: "status" }], across: { field_id: "created_at" }, top: { count: 5, by: 0, order: "desc", other: true }, on_click: "filter" });
+  assert.deepEqual([pivot.group_by.length, pivot.pivot_by, pivot.top.count, pivot.on_click], [2, { field_id: "created_at", grain: "day" }, 5, "filter"]);
+  assert.equal(made({ type: "number", compare: "year", target: { kind: "value", value: 0, note: "计划" } }).target.value, 0);
+  assert.equal("target" in made({ type: "progress", target: { kind: "value" } }), false, "a target without a number is not saved");
+  assert.ok(own);
+}));
+
+test("changing the style drops what the new one cannot show and keeps the split", () => lab(({ page }) => {
+  const spec = page.settleSpec({ ...page.startSpec("work_runs"), type: "pivot", by: [{ field_id: "channel" }], across: { field_id: "status" }, top: { count: 3, by: 0, order: "desc", other: false } });
+  const bar = page.settleSpec({ ...plain(spec), type: "bar" });
+  assert.deepEqual([bar.across, plain(bar.by).map((item) => item.field_id)], [undefined, ["channel", "status"]]);
+  const card = page.settleSpec({ ...plain(bar), type: "number", target: { kind: "value", value: 5 } });
+  assert.deepEqual([card.top, card.on_click, card.target.value], [undefined, undefined, 5]);
+  assert.equal(page.settleSpec({ ...plain(card), type: "pie" }).target, undefined);
 }));

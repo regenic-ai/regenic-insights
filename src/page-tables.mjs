@@ -110,7 +110,7 @@ function formatNumber(value, format) {
   return Number(scaled).toLocaleString("zh-CN", options) + (kind === "percentage_rounded" ? "%" : "");
 }
 async function loadTables() {
-  const [result] = await Promise.all([api(zoned("/api/tables")), loadDatasets()]);
+  const [result] = await Promise.all([api(zoned("/api/tables")), SHARE ? null : loadDatasets()]);
   if (!result.tables) return result.error || "";
   TABLES = result.tables;
   FUNCTIONS = result.functions || [];
@@ -142,6 +142,9 @@ async function confirmRemove(name, path, act, change) {
 function renameOptions(renamed) {
   if (!renamed) return;
   boards.concat(current || [], draftComponent ? { components: [draftComponent] } : []).forEach(function (board) {
+    ((board.filter || {}).slicers || []).forEach(function (slicer) {
+      if (renamed.fields.indexOf(slicer.dataset_id + "/" + slicer.field_id) >= 0) slicer.values = slicer.values.map(function (value) { return Object.hasOwn(renamed.names, value) ? renamed.names[value] : value; });
+    });
     (board.components || []).forEach(function (component) {
       ((component.filter || {}).conditions || []).forEach(function (condition) {
         if (renamed.fields.indexOf(component.table + "/" + condition.field_id) >= 0 && Object.hasOwn(renamed.names, condition.value)) condition.value = renamed.names[condition.value];
@@ -369,8 +372,8 @@ function lookupHtml(table, draft, section) {
     section("取哪个字段", '<select class="select" id="tf-select">' + fieldPicks(from.fields, draft.select, null, draft.from) + "</select>") +
     section("怎么汇总", '<select class="select" id="tf-aggregate">' + picks(AGGREGATE_NAMES, draft.aggregate) + "</select>" +
       (draft.aggregate === "latest" ? '<div style="margin-top:8px"><select class="select" id="tf-order">' + fieldPicks(from.fields, draft.order_by, "按哪个字段取最新", draft.from) + "</select></div>" : "")) +
-    (from.time || (from.scope || []).length ? section("算哪些记录", '<select class="select" id="tf-follow">' + picks([["", "全部记录"], ["board", "只算仪表盘筛选范围内的记录"]], draft.follow_board ? "board" : "") + "</select>" +
-      (draft.follow_board ? '<p class="tnote">在仪表盘上跟着日期、渠道和链路筛选变化。数据集和下面的预览里没有筛选，按全部记录算。</p>' : "")) : "");
+    (from.time || (from.scope || []).length ? section("算哪些记录", '<select class="select" id="tf-follow">' + picks([["", "全部记录"], ["board", "跟随仪表盘的时间和筛选"]].concat((from.scope || []).length ? [["filters", "只跟随渠道和链路，不看时间"]] : []), draft.follow_board === "filters" ? "filters" : draft.follow_board ? "board" : "") + "</select>" +
+      (draft.follow_board ? '<p class="tnote">在仪表盘上跟着筛选变化。数据集和下面的预览里没有筛选，按全部记录算。</p>' : "")) : "");
 }
 function bindField(table, draft) {
   const again = function () { paintField(); };
@@ -389,7 +392,7 @@ function bindField(table, draft) {
   on("#tf-select", function (value) { chooseSelect(value); again(); });
   on("#tf-aggregate", function (value) { draft.aggregate = value; if (value !== "latest") delete draft.order_by; again(); });
   on("#tf-order", function (value) { draft.order_by = value; scheduleFieldPreview(); });
-  on("#tf-follow", function (value) { if (value) draft.follow_board = true; else delete draft.follow_board; again(); });
+  on("#tf-follow", function (value) { if (value) draft.follow_board = value === "filters" ? "filters" : true; else delete draft.follow_board; again(); });
   on("#tf-conjunction", function (value) { draft.conjunction = value; scheduleFieldPreview(); });
   if ($("#tf-more")) $("#tf-more").onclick = function () {
     draft.where.push({ field_id: tableOf(draft.from).fields[0].id, operator: "==", value: { type: "constant", value: "" } });
@@ -490,16 +493,12 @@ function autoTitle(component) {
   const table = tableOf(component.table) || { name: TEXT.dataset };
   const nameOf = function (item) { return (fieldOf(component.table, item.field_id) || { name: TEXT.fieldWord }).name; };
   const names = component.count_all ? [say(table.system === false ? "recordsOf" : "countOf", { name: tableLabel(table) })] : (component.series || []).map(nameOf);
-  return phrase(names, (component.group_by || []).map(function (group) { return { name: nameOf(group), grain: group.grain }; }));
+  return phrase(names, (component.group_by || []).concat(component.pivot_by || []).map(function (group) { return { name: nameOf(group), grain: group.grain }; }));
 }
-/** Gives a table component the shape the chart functions draw. A card on the board also remembers how its columns and groups are named, for its details; the preview in the drawer draws another page and must not. */
-function chartView(component, data, remember) {
+/** Gives a table component the shape the chart functions draw. */
+function chartView(component, data) {
   if (!component.table || component.presentation === "list") return component;
   (data.columns || []).forEach(function (column) { COLUMNS[column.key] = column; });
-  if (remember) {
-    const names = (GROUPS[component.id] = {});
-    (data.buckets || data.rows || ((data.series || [])[0] || {}).points || []).forEach(function (group) { names[group.key] = group.label; });
-  }
   const keys = (data.columns || []).map(function (column) { return column.key; });
   return Object.assign({}, component, { measure: component.id + ":0", measures: component.presentation === "table" ? keys.slice(1) : [], group_label: data.group_label, stacked: data.stacked === true });
 }

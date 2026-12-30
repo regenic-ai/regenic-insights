@@ -4,8 +4,8 @@ import { BoardError } from "./shared.mjs";
 export const LOCAL = Object.freeze({ kind: "local" });
 
 const REFUSED = {
-  records: "这个链接只能看汇总数字，不能查看明细",
-  export: "这个链接只能看汇总数字，不能导出",
+  records: "这个链接不能查看数字背后的记录",
+  export: "这个链接不能导出数据",
   edit: "这个链接只能查看，不能修改",
 };
 

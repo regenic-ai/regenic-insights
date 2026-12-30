@@ -298,7 +298,7 @@ function pickList(component, dataset, view) {
 }
 function sanitizeRecordList(component) {
   Object.assign(component, listModel(component));
-  ["dataset", "measure", "measures", "split", "grain", "list_records", "series", "group_by", "count_all", "number_format", "source", "unreplied_only", "item_statuses", "run_statuses", "attribute_filters", "base_columns", "base_columns_rev", "table_fields", "other_attrs", "in_range"].forEach(function (key) { delete component[key]; });
+  ["dataset", "measure", "measures", "split", "grain", "list_records", "series", "group_by", "count_all", "number_format", "source", "unreplied_only", "item_statuses", "run_statuses", "attribute_filters", "base_columns", "base_columns_rev", "table_fields", "other_attrs", "in_range", "pivot_by", "top", "compare", "target", "on_click"].forEach(function (key) { delete component[key]; });
   component.columns = (component.columns || []).filter(function (id, index, all) { return all.indexOf(id) === index; }).slice(0, 40);
   if (component.filter && !(component.filter.conditions || []).length) delete component.filter;
   if (!component.sort) { delete component.sort; delete component.sort_dir; }
