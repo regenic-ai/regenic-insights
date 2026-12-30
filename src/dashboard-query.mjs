@@ -26,7 +26,7 @@ export function queryComponent(component, context, offset = 0, all = false) {
     const view = open(component, context);
     const size = all ? Infinity : PAGE_ROWS;
     if (component.list_records) return listed(view, component, all ? Infinity : LISTED);
-    const result = { presentation: shape, style: "value", ...(view.spec.table || view.cells.columns ? { columns: published(view, component) } : {}), ...(view.note ? { note: view.note } : {}), ...(view.label ? { group_label: view.label } : {}) };
+    const result = { presentation: shape, style: "value", ...(view.spec.table || view.cells.columns ? { columns: published(view, component) } : {}), ...(view.note ? { note: view.note } : {}), ...(view.label ? { group_label: view.label, group_fields: fieldsOf(view, shape) } : {}) };
     if (shape === "number" || shape === "progress") return { ...result, ...cellOf(view, view.cells.rows[0], 0), ...extrasOf(component, context, view) };
     if (shape === "pivot") return { ...result, ...pivoted(view, offset, size) };
     if (shape === "table") return { ...result, ...tabled(view, offset, size) };
@@ -150,6 +150,9 @@ function boardFilters(filter) {
   const items = BOARD_FILTERS.filter(([name]) => filter[name]).map(([name]) => ({ field_id: name, operator: "equals", value: filter[name] }));
   return items.length ? { logic: "and", items } : undefined;
 }
+
+/** The fields a group on the page stands for, so clicking it can filter the other components. With two of them the key of a group is a JSON list. */
+const fieldsOf = ({ spec }, shape) => spec.groups.slice(0, shape === "table" || shape === "pivot" ? 2 : 1).map(({ field_id, grain }) => ({ dataset_id: spec.datasetId, field_id, ...(grain ? { grain } : {}) }));
 
 const groupName = (component, at) => `${component.id}:g${at}`;
 const adds = (column) => column.rollup === "COUNT" || column.rollup === "SUM";

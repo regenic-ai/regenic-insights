@@ -12,16 +12,27 @@ const shown = ({ hash: _hash, ...share }) => share;
  */
 export function openShares(path) {
   let data = readJsonFile(path, { shares: [] }, (parsed) => Array.isArray(parsed.shares));
-  const commit = (shares) => {
-    writeJsonFile(path, { shares }, { mode: 0o600 });
-    data = { shares };
+  const write = (next) => {
+    writeJsonFile(path, next, { mode: 0o600 });
+    data = next;
   };
+  const commit = (shares) => write({ ...data, shares });
   const get = (id) => {
     const share = data.shares.find((item) => item.id === id);
     if (!share) throw new BoardError("这个链接已经撤销", 404, "share_not_found");
     return share;
   };
   return {
+    /** Links keep their address between starts, so the port they were given is remembered. */
+    get port() {
+      return Number.isInteger(data.port) ? data.port : 0;
+    },
+    keepPort(port) {
+      if (data.port !== port) write({ ...data, port });
+    },
+    get size() {
+      return data.shares.length;
+    },
     list: (boardId) => data.shares.filter((share) => share.board_id === boardId).map(shown),
     get: (id) => shown(get(id)),
     create(boardId, { records = false, note = "" } = {}) {

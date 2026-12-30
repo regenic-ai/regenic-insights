@@ -39,12 +39,6 @@ const state = {
 const server = createServer(async (request, response) => {
   try {
     const url = new URL(request.url ?? "/", "http://127.0.0.1");
-    // A read-only link is its own key; everything else needs the secret the desktop gives its page.
-    const link = url.pathname.match(/^\/s\/([^/]+)(?:\/(?:api\/([a-z]+))?)?$/);
-    if (link) {
-      await answerLink(request, response, url, link);
-      return;
-    }
     if (!authorized(request)) {
       response.writeHead(401).end();
       return;
@@ -89,7 +83,7 @@ const server = createServer(async (request, response) => {
     const shared = url.pathname.match(/^\/api\/shares\/([^/]+)$/);
     if (owned || shared) {
       const body = request.method === "GET" ? {} : await readJson(request);
-      const answer = owned ? manageBoard(request.method, decodeURIComponent(owned[1]), owned[2], body, url.searchParams.get("locale") || body.locale || "zh") : manageShare(request.method, decodeURIComponent(shared[1]), body);
+      const answer = owned ? await manageBoard(request.method, decodeURIComponent(owned[1]), owned[2], body, url.searchParams.get("locale") || body.locale || "zh") : manageShare(request.method, decodeURIComponent(shared[1]), body);
       if (answer === undefined) response.writeHead(404).end();
       else send(response, 200, answer);
       return;
@@ -218,22 +212,56 @@ const server = createServer(async (request, response) => {
     }
     response.writeHead(404).end();
   } catch (error) {
-    if (error instanceof BoardError) {
-      send(response, error.status, { ...error.details, error: error.message, ...(error.code ? { code: error.code } : {}) });
-      return;
-    }
-    if (error instanceof SyntaxError) {
-      send(response, 400, { error: "请求内容不是合法的 JSON", code: "invalid_json" });
-      return;
-    }
-    send(response, 500, { error: "内部错误" });
+    fail(response, error);
   }
 });
+
+/** Read-only links have a listener of their own: it knows no other route, and its port stays the same between starts. */
+const linkServer = createServer(async (request, response) => {
+  try {
+    const url = new URL(request.url ?? "/", "http://127.0.0.1");
+    const link = url.pathname.match(/^\/s\/([^/]+)(?:\/(?:api\/([a-z]+))?)?$/);
+    if (link) await answerLink(request, response, url, link);
+    else response.writeHead(404).end();
+  } catch (error) {
+    fail(response, error);
+  }
+});
+
+let linksOpen = null;
+
+/** Starts answering links, on the remembered port when it is free. Returns the address links start with. */
+function openLinks() {
+  linksOpen ??= (async () => {
+    const listen = (wanted) => new Promise((resolve, reject) => {
+      linkServer.once("error", reject);
+      linkServer.listen(wanted, "127.0.0.1", () => {
+        linkServer.off("error", reject);
+        resolve(linkServer.address().port);
+      });
+    });
+    const bound = await listen(shares.port).catch((error) => {
+      if (!shares.port) throw error;
+      return listen(0);
+    });
+    shares.keepPort(bound);
+    return `http://127.0.0.1:${bound}`;
+  })();
+  linksOpen.catch(() => { linksOpen = null; });
+  return linksOpen;
+}
+
+function fail(response, error) {
+  if (error instanceof BoardError) send(response, error.status, { ...error.details, error: error.message, ...(error.code ? { code: error.code } : {}) });
+  else if (error instanceof SyntaxError) send(response, 400, { error: "请求内容不是合法的 JSON", code: "invalid_json" });
+  else send(response, 500, { error: "内部错误" });
+}
 
 server.listen(port, "127.0.0.1", () => {
   const address = server.address();
   const bound = typeof address === "object" && address ? address.port : port;
   process.stdout.write(`listening ${bound}\n`);
+  if (shares.size) openLinks().catch(() => {});
   void follow();
 });
 
@@ -372,7 +400,7 @@ async function sourceList(locale) {
 }
 
 /** Links, history and template upgrades of one board. */
-function manageBoard(method, id, action, body, locale) {
+async function manageBoard(method, id, action, body, locale) {
   const board = boards.get(id);
   if (!board) throw new BoardError("仪表盘不存在", 404);
   const engine = () => {
@@ -381,9 +409,10 @@ function manageBoard(method, id, action, body, locale) {
   };
   if (action === "shares" && method === "GET") return { shares: shares.list(id) };
   if (action === "shares" && method === "POST") {
+    const origin = await openLinks();
     const { share, token: key } = shares.create(id, body);
     activity.add("share_created", board, { share_id: share.id, records: share.records });
-    return { share, url: `http://127.0.0.1:${server.address().port}/s/${key}` };
+    return { share, url: `${origin}/s/${key}` };
   }
   if (action === "activity" && method === "GET") return { items: activity.list(id) };
   if (action === "upgrade" && method === "GET") return previewUpgrade(id, { boards, engine: engine(), locale });

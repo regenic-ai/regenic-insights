@@ -231,6 +231,8 @@ test("a link opens one board, read-only, until it is revoked", async () => {
     for (const path of ["/api/detail", "/api/export"]) assert.equal((await visit("POST", path, { component_id: "runs", key: "all" })).status, 403);
     for (const [method, path] of [["POST", "/api/save"], ["PUT", "/api/boards"], ["GET", "/api/views/x"], ["GET", "/api/datasets"]]) assert.equal((await visit(method, path, method === "GET" ? undefined : {})).status >= 400, true, path);
     assert.equal((await call("GET", "/api/boards", undefined, {})).status, 401);
+    // The listener for links knows nothing else, not even with the owner's secret.
+    assert.equal((await call("GET", `${new URL(made.url).origin}/api/boards`)).status, 404);
     // Another site that points its own name here gets nothing.
     const foreign = await new Promise((resolve) => rawRequest(`${made.url}/api/boards`, { headers: { host: "evil.example" } }, (response) => { response.resume(); resolve(response.statusCode); }).end());
     assert.equal(foreign, 403);
