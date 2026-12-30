@@ -1,6 +1,6 @@
 # 通用仪表盘技术设计
 
-- **状态**：协作基线。数据集目录、视图、统一查询声明和模板安装已实现，接口见 [`DESIGN.md`](DESIGN.md)。仪表盘 revision、缺失字段降级和组件查询适配已实现。P1 已把自建表指标卡、汇总表、单时间轴柱状图、折线图、下钻和内置指标卡迁移到通用 Query Engine，多维图表、其他分组、堆叠语义、饼图和会话编排列表仍保留兼容路径。`LayoutSpec`、`PermissionSpec` 和透视视图还没有做
+- **状态**：协作基线。数据集目录、视图、统一查询声明和模板安装已实现，接口见 [`DESIGN.md`](DESIGN.md)。仪表盘 revision、缺失字段降级和组件查询适配已实现。所有组件、下钻、分页和导出都走同一个查询引擎（`src/dashboard-query.mjs`），旧的兼容路径已经删除。透视表、前几名、切片器、联动、对比、目标、导出、只读链接和模板升级已实现。团队权限要等身份系统，透视视图还没有做
 - **对应产品文档**：[`PRODUCT-FRAMEWORK.md`](PRODUCT-FRAMEWORK.md)
 - **对应验收文档**：[`ACCEPTANCE.md`](ACCEPTANCE.md)
 - **当前实现基线**：`src/main.mjs`、`src/catalog.mjs`、`src/boards.mjs`、`src/query.mjs`、`src/tables.mjs`、`src/tables-api.mjs`
@@ -17,7 +17,7 @@
 - `conversations`
 - `messages`
 
-当前内置指标和维度由 `catalog.mjs` 定义。`query.mjs` 负责仪表盘校验、聚合、分桶、下钻和列表查询。自建表由 `tables.mjs`、`formula.mjs` 和 `table-query.mjs` 提供。
+当前内置指标和维度由 `catalog.mjs` 定义。`query.mjs` 校验仪表盘，`dashboard-query.mjs` 负责筛选、分组、汇总和下钻，`record-list.mjs` 负责会话列表。自建表由 `tables.mjs`、`formula.mjs` 和 `table-query.mjs` 提供。
 
 ### 1.2 当前 HTTP 接口
 
@@ -44,7 +44,7 @@
 
 ### 1.3 当前模板事实
 
-`src/boards.mjs` 当前定义的内置仪表盘是 `automation` 和 `conversations`。`rules` 是模板。文档中的 `operations` 还没有对应实现，必须先补代码、测试和模板元数据，完成后再显示为可安装模板。
+新装时没有仪表盘。`automation`、`conversations` 和 `rules` 都是模板，安装后成为普通仪表盘。文档中的 `operations` 还没有对应实现，必须先补代码、测试和模板元数据，完成后再显示为可安装模板。
 
 ## 2. 目标分层
 
@@ -69,11 +69,12 @@
 | Dataset Catalog | 注册数据集、字段、能力、更新时间和权限 | `src/datasets.mjs` |
 | Measure Catalog | 内置指标、聚合指标、业务指标和口径 | `src/measures.mjs` |
 | View Store | 保存表格、透视和记录列表视图 | `src/views.mjs` |
-| Query Engine | 过滤、排序、聚合、分组、分页和缓存 | 扩展 `src/query.mjs` |
+| Query Engine | 过滤、排序、聚合、分组、分页和缓存 | `src/dashboard-query.mjs`、`src/axes.mjs`、`src/dataset-query.mjs` |
+| Selections | 切片器和联动怎样作用到各组件 | `src/selections.mjs` |
 | Dashboard Store | 仪表盘配置、版本和迁移 | 扩展 `src/boards.mjs` |
-| Template Store | 模板版本、依赖、安装和升级差异 | `src/templates.mjs` |
-| Drilldown | 从组件查询生成明细查询 | 扩展 `src/query.mjs` |
-| Permission | 仪表盘、数据集、记录和导出鉴权 | `src/permissions.mjs` |
+| Template Store | 模板版本、依赖、安装和升级差异 | `src/templates.mjs`、`src/template-upgrade.mjs` |
+| Drilldown | 从组件查询生成明细查询 | `src/dashboard-query.mjs` |
+| Permission | 仪表盘、数据集、记录和导出鉴权 | `src/permissions.mjs`、`src/shares.mjs`、`src/share-api.mjs` |
 | Freshness | 数据新鲜度、重建和延迟状态 | 扩展 `src/main.mjs` |
 | Export | 导出当前明细或汇总结果 | `src/export.mjs` |
 
@@ -307,7 +308,7 @@ interface QueryResult {
 
 ## 5. API 演进
 
-保留当前 API，新增通用接口。第一阶段不删除旧接口。
+保留当前 API，新增通用接口。第一阶段不删除旧接口。下面是目标形状，已经实现的接口以 [`DESIGN.md`](DESIGN.md) 第 8 节为准：分享、升级和导出已实现，路径挂在 `/api/boards/:id` 下。
 
 ```text
 GET    /api/datasets
@@ -433,6 +434,8 @@ owner > editor > viewer > link_readonly
 
 当前本地 sidecar 主要面向单机环境。团队分享需要服务端身份和权限来源，未接入身份系统前只实现本机私有和明确的只读链接能力，不假设桌面端用户信息可以直接作为团队权限。
 
+只读链接用单独的本机端口，不接触页面凭据。链接只存哈希，撤销后立即失效。访问者带来的组件一律忽略，只用拥有者保存的那一份；拥有者设的筛选只能收窄，不能放宽。查看明细、列表内搜索和导出是同一项权限。列表组件本身会显示每一条记录，不受这项权限限制，分享窗口里写明了这一点。
+
 ## 9. 性能与可靠性
 
 - 先在数据库过滤，再进行内存分桶
@@ -468,22 +471,25 @@ owner > editor > viewer > link_readonly
 - [x] 自建表汇总表下钻复用同一 QueryRequest
 - [x] 内置指标卡及其下钻通过统一 QueryRequest 查询
 - [x] 自建表单时间轴柱状图、折线图及其下钻通过统一 QueryRequest 查询
-- [ ] 自建表多维图表、其他分组、堆叠语义、饼图和内置图表迁移并保持原口径
-- [ ] 会话编排列表迁移并保持属性筛选、排序和分页口径
+- [x] 自建表多维图表、其他分组、堆叠语义、饼图和内置图表迁移并保持原口径
+- [x] 会话编排列表迁移并保持属性筛选、排序和分页口径
 
 ### Phase 2+
 
-- [ ] 透视引擎
-- [ ] TopN 和切片器
-- [ ] 联动筛选
-- [ ] 导出
-- [ ] 权限服务
-- [ ] 分享链接
+- [x] 透视表组件
+- [ ] 透视视图
+- [x] TopN 和切片器
+- [x] 联动筛选
+- [x] 对比、目标值和进度图
+- [x] 导出 CSV
+- [x] 只读分享链接和操作记录
+- [x] 模板升级差异、逐项接受和撤回
+- [ ] 团队权限（需要身份系统）
 - [ ] 导入和外部连接器
 
 ## 11. 技术决策记录
 
-- 先扩展现有查询引擎，不立即替换 `query.mjs`
+- 查询先在 `query.mjs` 上扩展，迁移完成后旧路径已删除，不保留两套口径
 - 先做通用仪表盘，不建设完整多维表格
 - 先保持本地 sidecar 兼容，再引入团队分享所需的身份和服务端权限
 - 内置业务指标继续由目录和测试固定口径
