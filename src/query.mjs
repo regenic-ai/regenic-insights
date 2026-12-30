@@ -126,7 +126,7 @@ export function queryBoard(database, board, now = new Date(), definitions, engin
     timezone: range.timezone,
     components: context.board.components.map(({ id }) => {
       const component = resolved(context, id);
-      return { id, query: componentQuery(component), result: answerOf(component, context, views[id]) };
+      return { id, query: componentQuery(component), result: answerOf(component, context, { offset: views[id]?.offset, filters: views[id]?.filters }) };
     }),
   };
 }
@@ -186,7 +186,7 @@ export function queryList(database, board, body, now = new Date(), definitions, 
   const context = contextOf(database, board, now, definitions, engineFor, viewOf, access);
   const component = resolved(context, body.component_id);
   if (!["list", "table", "pivot"].includes(component.presentation)) throw new BoardError("这个组件不分页");
-  return answerOf(component, context, body);
+  return answerOf(component, context, { offset: body.offset, filters: body.filters });
 }
 
 /** Everything one answer depends on. Drawing, details and exports all start from it. */
@@ -213,7 +213,7 @@ export function resolved(context, id) {
 
 export function answerOf(component, context, view = {}) {
   if (component.view_error) return { presentation: component.presentation, style: "empty", error: component.view_error };
-  return component.presentation === "list" ? queryRecordList(component, context, view) : queryComponent(component, context, view.offset);
+  return component.presentation === "list" ? queryRecordList(component, context, view) : queryComponent(component, context, view.offset, view.all === true);
 }
 
 /** Every recipe the board can filter by: named ones, plus ids still on runs after the recipe is gone. */

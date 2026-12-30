@@ -4,8 +4,12 @@ import { MEASURE_SPEC } from "./measure-table.mjs";
 import { BoardError } from "./shared.mjs";
 import { languageOf, words } from "./words.mjs";
 
-/** What the template centre says about each one. The components themselves have a single definition, in `boards.mjs`. */
-const TEMPLATES = [
+/**
+ * What the template centre says about each one. The components themselves have a single definition, in `boards.mjs`.
+ * To ship a new version: raise `version`, keep the old board under `past` in `template-upgrade.mjs`, and when a number is
+ * now worked out differently say so in `definition_changes: { <version>: { zh, en } }`.
+ */
+export const TEMPLATES = [
   {
     id: "automation", category: "automation", version: 1,
     copy: {
@@ -118,5 +122,5 @@ export function installTemplate(id, { engine, boards, title, timezone, locale = 
     template: { id: template.id, version: template.version },
     components: template.components,
     layout: template.layout,
-  });
+  }, { locale: languageOf(locale) });
 }

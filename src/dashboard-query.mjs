@@ -17,18 +17,19 @@ const LISTED = 20;
 
 /**
  * Every chart, table, pivot and card of a dashboard is answered here, whichever way it was saved, and so are the records behind them.
- * `context` is `{ filter, range, now, access, engineAt, viewOf }`; `engineAt(range)` opens the records for one stretch of time.
+ * `all` leaves out the paging, for exports. `context` is `{ filter, range, now, access, engineAt, viewOf }`; `engineAt(range)` opens the records for one stretch of time.
  */
-export function queryComponent(component, context, offset = 0) {
+export function queryComponent(component, context, offset = 0, all = false) {
   allow(context.access, "view");
   const shape = component.presentation;
   try {
     const view = open(component, context);
-    if (component.list_records) return listed(view, component);
+    const size = all ? Infinity : PAGE_ROWS;
+    if (component.list_records) return listed(view, component, all ? Infinity : LISTED);
     const result = { presentation: shape, style: "value", ...(view.spec.table || view.cells.columns ? { columns: published(view, component) } : {}), ...(view.note ? { note: view.note } : {}), ...(view.label ? { group_label: view.label } : {}) };
     if (shape === "number" || shape === "progress") return { ...result, ...cellOf(view, view.cells.rows[0], 0), ...extrasOf(component, context, view) };
-    if (shape === "pivot") return { ...result, ...pivoted(view, offset) };
-    if (shape === "table") return { ...result, ...tabled(view, offset) };
+    if (shape === "pivot") return { ...result, ...pivoted(view, offset, size) };
+    if (shape === "table") return { ...result, ...tabled(view, offset, size) };
     return { ...result, ...charted(view, component), ...targetOf(component, context, view) };
   } catch (error) {
     // One component that lost its table or field must not take the rest of the board down.
@@ -189,28 +190,28 @@ function drawn(view, row, lines) {
   };
 }
 
-function tabled(view, offset) {
+function tabled(view, offset, size) {
   const { rows } = view.cells;
-  const start = pageStart(offset, rows.length, PAGE_ROWS);
+  const start = size === Infinity ? 0 : pageStart(offset, rows.length, size);
   const lines = linesOf(view, {});
   // Bars behind the rows are compared with the whole table, so a page does not change their length.
   const most = rows.reduce((max, row) => Math.max(max, cellOf(view, row, 0).value ?? 0), 0);
-  return { rows: rows.slice(start, start + PAGE_ROWS).map((row) => drawn(view, row, lines)), total: rows.length, offset: start, limit: PAGE_ROWS, most };
+  return { rows: rows.slice(start, start + size).map((row) => drawn(view, row, lines)), total: rows.length, offset: start, limit: size, most };
 }
 
 /** Totals are worked out from the records again. Averages and medians of the cells would not add up to the right number. */
-function pivoted(view, offset) {
+function pivoted(view, offset, size) {
   const { rows, columns } = view.cells;
   const numbers = view.spec.columns.map((_, at) => at);
-  const start = pageStart(offset, rows.length, PAGE_ROWS);
+  const start = size === Infinity ? 0 : pageStart(offset, rows.length, size);
   const everything = { rows: view.selected };
   const line = (row) => ({ cells: columns.map((_, across) => numbers.map((at) => cellOf(view, row, at, across).value)), total: numbers.map((at) => cellOf(view, row, at).value) });
   return {
     across_label: view.across,
     across: columns.map(({ key, label }) => ({ key, label })),
-    rows: rows.slice(start, start + PAGE_ROWS).map((row) => ({ key: row.key, label: row.label, parts: row.parts.map((part) => part.label), ...line(row) })),
+    rows: rows.slice(start, start + size).map((row) => ({ key: row.key, label: row.label, parts: row.parts.map((part) => part.label), ...line(row) })),
     totals: line(everything),
-    total: rows.length, offset: start, limit: PAGE_ROWS,
+    total: rows.length, offset: start, limit: size,
   };
 }
 
@@ -224,13 +225,13 @@ function ordered({ engine, spec, plan, selected }, component) {
   return sortRecords(engine, plan.table.id, records, [sort]);
 }
 
-function listed(view, component) {
+function listed(view, component, size) {
   const { engine, spec, plan } = view;
   const rows = ordered(view, component);
   const { style } = measureRows(engine, plan.table.id, spec.columns[0], view.selected[0]);
   return {
     presentation: "table", style, ...(view.note ? { note: view.note } : {}),
-    rows: rows.slice(0, LISTED).map((row) => {
+    rows: rows.slice(0, size).map((row) => {
       const detail = toDetail(engine, plan.table, row, spec.columns[0]);
       return { ...detail, value: detail.value ?? 1 };
     }),

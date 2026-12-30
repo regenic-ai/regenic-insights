@@ -1,8 +1,8 @@
 import { randomBytes } from "node:crypto";
-import { copyFileSync, existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
-import { dirname } from "node:path";
+import { copyFileSync, existsSync } from "node:fs";
 import { LIST_BASE_COLUMNS_REV, LIST_RUN_FIELDS } from "./catalog.mjs";
 import { CHOICES_REV, choiceCode } from "./compute.mjs";
+import { readJsonFile, writeJsonFile } from "./files.mjs";
 import { moveCostMeasure } from "./prices.mjs";
 import { connectorColumns, insertConnectorColumns, migrateRecordList } from "./record-list.mjs";
 import { migrateListBaseColumns, migrateListFrozenColumns, validateBoard, BoardError } from "./query.mjs";
@@ -107,12 +107,25 @@ export function boardTemplates() {
  */
 export function openBoards(path, database, ready = true, costKept = false) {
   const saved = load(path);
-  const boards = saved.boards;
+  let boards = saved.boards;
+  /** Where installed boards came from: the template as it was, the last upgrade and what was picked in it. */
+  let origins = saved.origins;
   let choicesRev = saved.choices_rev;
   let rev = saved.rev;
   let defaultsRev = saved.defaults_rev;
   const records = () => (ready ? database : false);
   const before = saved.rev === 2 ? load(`${path}.before-rev-2`).boards : {};
+  const write = (nextBoards = boards, nextOrigins = origins) => {
+    writeJsonFile(path, { rev, boards: nextBoards, choices_rev: choicesRev, defaults_rev: defaultsRev, ...(Object.keys(nextOrigins).length ? { origins: nextOrigins } : {}) });
+    boards = nextBoards;
+    origins = nextOrigins;
+  };
+  /** Clicked groups belong to one look at a board, not to the board. */
+  const settled = (input) => {
+    const board = validateBoard(input, records());
+    delete board.filter.selections;
+    return board;
+  };
   const migrate = () => {
     let migrated = false;
     for (const board of Object.values(boards)) {
@@ -160,37 +173,42 @@ export function openBoards(path, database, ready = true, costKept = false) {
   };
   const backup = existsSync(path) && (saved.rev ?? 0) < BOARDS_REV;
   if (backup) copyFileSync(path, `${path}.before-rev-${BOARDS_REV}`);
-  let migrated = migrate();
-  if (migrated) persist(path, boards, choicesRev, rev, defaultsRev);
+  if (migrate()) write();
+  const find = (id) => {
+    if (!Object.hasOwn(boards, id)) throw new BoardError("仪表盘不存在", 404);
+    return boards[id];
+  };
+  const checkRevision = (current, wanted) => {
+    if (wanted !== current.revision) throw new BoardError("这个仪表盘刚刚在别处改过。请重新打开后再修改", 409, "revision_conflict", { current: structuredClone(current) });
+  };
   return {
     databaseReady() {
       ready = true;
-      if (migrate()) persist(path, boards, choicesRev, rev, defaultsRev);
+      if (migrate()) write();
     },
     list() {
       return Object.values(boards);
     },
     get(id) {
-      return boards[id] ? structuredClone(boards[id]) : null;
+      return Object.hasOwn(boards, id) ? structuredClone(boards[id]) : null;
     },
     save(input, expectedRevision, requireRevision = false) {
-      const current = boards[input?.id];
+      const current = Object.hasOwn(boards, input?.id) ? boards[input.id] : null;
       const wanted = expectedRevision ?? input?.revision;
       if (current && wanted == null && requireRevision) {
         throw new BoardError("保存仪表盘要带上打开时的版本号", 428, "revision_required");
       }
-      if (current && wanted !== current.revision) {
-        throw new BoardError("这个仪表盘刚刚在别处改过。请重新打开后再修改", 409, "revision_conflict", { current: structuredClone(current) });
-      }
-      const board = validateBoard({ ...input, revision: current ? current.revision + 1 : 1, builtin: false }, records());
-      boards[board.id] = board;
-      persist(path, boards, choicesRev, rev, defaultsRev);
+      if (current) checkRevision(current, wanted);
+      // Which template a board came from is not for the page to say.
+      const board = settled({ ...input, template: current?.template, revision: current ? current.revision + 1 : 1, builtin: false });
+      write({ ...boards, [board.id]: board });
       return structuredClone(board);
     },
-    /** Component filters store an option by its text, so they follow when it is renamed in its table. */
+    /** Component filters and slicers store an option by its text, so they follow when it is renamed in its table. */
     renameOptions({ fields, names }) {
       let changed = false;
-      for (const board of Object.values(boards)) {
+      const next = structuredClone(boards);
+      for (const board of Object.values(next)) {
         for (const component of board.components ?? []) {
           for (const condition of component.filter?.conditions ?? []) {
             if (!fields.includes(`${component.table}/${condition.field_id}`) || !Object.hasOwn(names, condition.value)) continue;
@@ -198,40 +216,58 @@ export function openBoards(path, database, ready = true, costKept = false) {
             changed = true;
           }
         }
+        for (const slicer of board.filter?.slicers ?? []) {
+          if (!fields.includes(`${slicer.dataset_id}/${slicer.field_id}`) || !slicer.values.some((value) => Object.hasOwn(names, value))) continue;
+          slicer.values = [...new Set(slicer.values.map((value) => (Object.hasOwn(names, value) ? names[value] : value)))];
+          changed = true;
+        }
       }
-      if (changed) persist(path, boards, choicesRev, rev, defaultsRev);
+      if (changed) write(next);
     },
     /** Adds a board made from a template. The board is checked as a whole first, so a failure leaves nothing behind. */
-    install(input) {
-      const next = validateBoard({ ...structuredClone(input), id: newBoardId(), builtin: false, revision: 1 }, records());
-      persist(path, { ...boards, [next.id]: next }, choicesRev, rev, defaultsRev);
-      boards[next.id] = next;
+    install(input, { locale } = {}) {
+      const next = settled({ ...structuredClone(input), id: newBoardId(), builtin: false, revision: 1 });
+      const baseline = { filter: next.filter, components: next.components, layout: next.layout };
+      write({ ...boards, [next.id]: next }, next.template ? { ...origins, [next.id]: structuredClone({ baseline, ...(locale ? { locale } : {}) }) } : origins);
       return structuredClone(next);
     },
+    /** A board as it would be stored, without storing it. */
+    settle: (input) => settled({ title: "x", ...structuredClone(input), id: "x" }),
+    origin: (id) => structuredClone(origins[id] ?? {}),
+    /** Saves the board and what is known about its template together, or neither. */
+    upgrade(input, expectedRevision, origin) {
+      const current = find(input.id);
+      if (expectedRevision == null) throw new BoardError("保存仪表盘要带上打开时的版本号", 428, "revision_required");
+      checkRevision(current, expectedRevision);
+      const board = settled({ ...input, revision: current.revision + 1, builtin: false });
+      write({ ...boards, [board.id]: board }, { ...origins, [board.id]: structuredClone(origin) });
+      return structuredClone(board);
+    },
     copy(id) {
-      const source = boards[id];
-      if (!source) throw new BoardError("仪表盘不存在", 404);
-      const next = validateBoard({
+      const source = find(id);
+      const next = settled({
         ...structuredClone(source),
         id: newBoardId(),
         title: `${source.title} 副本`,
         builtin: false,
         revision: 1,
-      }, records());
-      boards[next.id] = next;
-      persist(path, boards, choicesRev, rev, defaultsRev);
+      });
+      // The copy can be upgraded on its own, but the upgrades of the original are not its history.
+      const { baseline, locale } = origins[id] ?? {};
+      write({ ...boards, [next.id]: next }, baseline ? { ...origins, [next.id]: structuredClone({ baseline, ...(locale ? { locale } : {}) }) } : origins);
       return structuredClone(next);
     },
     remove(id) {
-      if (!boards[id]) throw new BoardError("仪表盘不存在", 404);
-      delete boards[id];
-      persist(path, boards, choicesRev, rev, defaultsRev);
+      find(id);
+      const { [id]: _board, ...rest } = boards;
+      const { [id]: _origin, ...others } = origins;
+      write(rest, others);
     },
     reset(id) {
       const builtin = builtinBoards()[id];
       if (!builtin) throw new BoardError("只有内置仪表盘可以重置");
-      boards[id] = { ...builtin, builtin: false, revision: (boards[id]?.revision ?? 1) + 1 };
-      persist(path, boards, choicesRev, rev, defaultsRev);
+      const { [id]: _origin, ...others } = origins;
+      write({ ...boards, [id]: { ...builtin, builtin: false, revision: (boards[id]?.revision ?? 1) + 1 } }, others);
       return structuredClone(boards[id]);
     },
   };
@@ -287,25 +323,16 @@ function migrateChoiceFilters(component) {
   return changed;
 }
 
-function load(path) {
-  try {
-    const parsed = JSON.parse(readFileSync(path, "utf8"));
-    return {
-      boards: parsed.boards && typeof parsed.boards === "object" ? parsed.boards : {},
-      choices_rev: Number.isInteger(parsed.choices_rev) ? parsed.choices_rev : 0,
-      rev: Number.isInteger(parsed.rev) ? parsed.rev : 0,
-      defaults_rev: Number.isInteger(parsed.defaults_rev) ? parsed.defaults_rev : 0,
-    };
-  } catch {
-    // A damaged file is set aside instead of being overwritten, so its boards can still be recovered.
-    if (existsSync(path)) renameSync(path, `${path}.damaged-${Date.now()}`);
-    return { boards: {}, choices_rev: 0, rev: 0, defaults_rev: 0 };
-  }
-}
+const isObject = (value) => Boolean(value) && typeof value === "object" && !Array.isArray(value);
 
-function persist(path, boards, choicesRev = CHOICES_REV, rev = BOARDS_REV, defaultsRev = DEFAULTS_REV) {
-  mkdirSync(dirname(path), { recursive: true });
-  const draft = `${path}.tmp`;
-  writeFileSync(draft, JSON.stringify({ rev, boards, choices_rev: choicesRev, defaults_rev: defaultsRev }));
-  renameSync(draft, path);
+function load(path) {
+  const parsed = readJsonFile(path, {}, isObject);
+  const number = (value) => (Number.isInteger(value) ? value : 0);
+  return {
+    boards: isObject(parsed.boards) ? parsed.boards : {},
+    origins: isObject(parsed.origins) ? parsed.origins : {},
+    choices_rev: number(parsed.choices_rev),
+    rev: number(parsed.rev),
+    defaults_rev: number(parsed.defaults_rev),
+  };
 }

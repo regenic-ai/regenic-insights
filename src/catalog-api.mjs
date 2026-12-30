@@ -5,6 +5,7 @@ import { measureCatalog } from "./measures.mjs";
 import { BoardError } from "./shared.mjs";
 import { componentPlaces } from "./tables-api.mjs";
 import { getTemplate, installTemplate, listTemplates } from "./templates.mjs";
+import { slicerValues } from "./selections.mjs";
 import { missingFields } from "./views.mjs";
 
 const HANDLED = /^\/api\/(?:datasets|measures|views|templates|query)(?:\/|$)/;
@@ -35,6 +36,7 @@ export function handleCatalog({ method, url, body = {}, ifMatch = "", engine, vi
       describeDataset(opened, id, about);
       return { dataset_id: id, fields: datasetFields(opened, id, locale) };
     }
+    if (action === "values") return slicerValues(settled(), id, url.searchParams.get("field_id") ?? "", url.searchParams.get("search") ?? "");
     return undefined;
   }
   if (kind === "measures" && method === "GET" && !id) {

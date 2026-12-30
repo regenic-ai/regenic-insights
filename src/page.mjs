@@ -5,7 +5,8 @@ import { catalogCss, catalogHtml, catalogScript } from "./page-catalog.mjs";
 import { dataCss, dataHtml, dataScript } from "./page-data.mjs";
 import { builderCss, builderHtml, builderScript } from "./page-builder.mjs";
 
-export function pageHtml() {
+/** `shared` is the read-only page behind a link: it asks `api` instead of the owner's routes, and `gone` says the link no longer works. */
+export function pageHtml({ shared = false, api = "", gone = false } = {}) {
   return `<!doctype html>
 <html lang="zh">
 <meta charset="utf-8">

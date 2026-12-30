@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { mkdtempSync, rmSync } from "node:fs";
+import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
@@ -233,3 +233,33 @@ test("a conversation list looks up the latest item inside the recipe, whatever t
   assert.deepEqual(ask({ ...list, sort: "item_status", sort_dir: "asc" }).rows.map((row) => row.key), ["t2", "t1"]);
   assert.deepEqual(ask(list, { ...WEEK, slicers: [{ dataset_id: "conversations", field_id: "item_status", values: ["done"] }] }).rows.map((row) => row.key), ["t1"]);
 }));
+
+test("a point of a split line opens the records of that line only", () => lab(({ ask, open, work }) => {
+  work("a", null, "r1", "completed", "2026-12-01T01:00:00.000Z");
+  work("b", null, "r1", "completed", "2026-12-01T02:00:00.000Z");
+  work("c", null, "r2", "failed", "2026-12-01T03:00:00.000Z");
+  const line = { id: "l", title: "运行", dataset: "work_runs", measure: "run_count", presentation: "line", grain: "day", split: "recipe_id" };
+  for (const { key, points } of ask(line, DAYS).series) {
+    for (const point of points) assert.equal(open(line, { key: point.key, series_key: key }, DAYS).total, point.value ?? 0);
+  }
+}));
+
+test("older tables get the recipe scope once, after a copy is made, and deleted fields stay deleted", () => {
+  const root = mkdtempSync(join(tmpdir(), "tables-rev-"));
+  try {
+    const path = join(root, "tables.json");
+    openTables(path);
+    const old = JSON.parse(readFileSync(path, "utf8"));
+    old.rev = 2;
+    old.system.conversations = old.system.conversations.filter((field) => field.id !== "item_status").map(({ follow_board: follow, ...field }) => (field.id === "latest_item_id" ? field : { ...field, ...(follow ? { follow_board: follow } : {}) }));
+    writeFileSync(path, JSON.stringify(old));
+    const { data } = openTables(path);
+    assert.equal(data.rev, 3);
+    assert.equal(data.system.conversations.find((field) => field.id === "latest_item_id").follow_board, "filters");
+    assert.equal(data.system.conversations.some((field) => field.id === "item_status"), false);
+    assert.equal(existsSync(`${path}.before-rev-3`), true);
+    assert.equal(JSON.parse(readFileSync(`${path}.before-rev-3`, "utf8")).rev, 2);
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});
