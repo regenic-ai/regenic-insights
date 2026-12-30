@@ -2,6 +2,12 @@
 
 仪表盘。本仓库是一个 [Regenic 扩展](https://github.com/regenic-ai/regenic/blob/main/docs/zh/EXTENSION.md)：桌面端按协议拉起本进程，本进程从变更流写入自己的分析库，侧栏名称用本包声明的「仪表盘」，并在链路页给出运行摘要。指标口径和页面结构见 [DESIGN.md](DESIGN.md)。
 
+协作开发文档：
+
+- [PRODUCT-FRAMEWORK.md](PRODUCT-FRAMEWORK.md)：产品范围、用户体验、模块和路线图
+- [TECHNICAL-DESIGN.md](TECHNICAL-DESIGN.md)：数据模型、查询协议、API、迁移和权限
+- [ACCEPTANCE.md](ACCEPTANCE.md)：回归、功能、模板、权限和发布验收标准
+
 插件 ID 是 `@regenicapi/regenic-insights`，版本写在 `package.json`，类型是 `app`。旧 ID `bioby.insights` 记在 `legacyIds` 里。`regenic-extension.json` 仍保留，当前桌面端还是靠它启动。
 
 ## 安装
