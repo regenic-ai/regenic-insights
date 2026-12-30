@@ -4,10 +4,11 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
 import { createEngine } from "../src/compute.mjs";
-import { drilldownMeasureWithEngine, queryMeasureWithEngine } from "../src/dashboard-query.mjs";
+import { drilldownMeasureWithEngine, drilldownTableWithEngine, queryMeasureWithEngine, queryTableWithEngine } from "../src/dashboard-query.mjs";
 import { addRunFields } from "../src/run-fields.mjs";
 import { resolveRange } from "../src/shared.mjs";
 import { openStore } from "../src/store.mjs";
+import { openTables } from "../src/tables.mjs";
 
 const now = new Date("2026-12-03T12:00:00.000Z");
 
@@ -35,6 +36,37 @@ test("migrated number cards and their drilldown share one generic request", () =
     assert.deepEqual([result.presentation, result.value, result.style], ["number", 2, "value"]);
     const detail = drilldownMeasureWithEngine(engine, component, filter, range, "all", 0, 50);
     assert.deepEqual([detail.total, detail.items.map((item) => item.record_id).sort()], [2, ["r1", "r2"]]);
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test("migrated custom tables and their drilldown share one generic request", () => {
+  const root = mkdtempSync(join(tmpdir(), "dashboard-table-query-"));
+  try {
+    const store = openStore(join(root, "insights.sqlite"));
+    const tables = openTables(join(root, "tables.json"));
+    const table = tables.createTable("目标");
+    const currentEngine = () => createEngine(store.database, tables.data, { now, timezone: "UTC" });
+    const status = tables.saveField(table.id, { name: "状态", type: "select", options: ["完成", "失败"] }, currentEngine().schema).id;
+    const amount = tables.saveField(table.id, { name: "金额", type: "number" }, currentEngine().schema).id;
+    tables.addRow(table.id, { [status]: "完成", [amount]: 3 });
+    tables.addRow(table.id, { [status]: "失败", [amount]: 2 });
+    const engine = currentEngine();
+    const component = {
+      id: "summary",
+      title: "按状态",
+      table: table.id,
+      presentation: "table",
+      series: [{ field_id: amount, rollup: "SUM" }],
+      group_by: [{ field_id: status }],
+    };
+    const filter = { range: { kind: "relative", preset: "last_7_days" }, timezone: "UTC" };
+    const range = resolveRange(filter, now);
+    const result = queryTableWithEngine(engine, component, filter, range, 0);
+    assert.deepEqual(result.rows.map((row) => [row.key, row.value]), [["完成", 3], ["失败", 2]]);
+    const detail = drilldownTableWithEngine(engine, component, filter, range, "完成", "summary:0", 0, 50);
+    assert.deepEqual([detail.total, detail.items.length], [1, 1]);
   } finally {
     rmSync(root, { recursive: true, force: true });
   }
