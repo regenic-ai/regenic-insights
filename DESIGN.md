@@ -442,13 +442,20 @@ interface Board {
 | GET | `/` | 查看、编辑仪表盘和下钻都在这一页 |
 | GET | `/api/catalog` | 数据集、指标、维度、呈现，以及哪些组合合法、哪些指标尚未可用。每项指标带名称、单位、能否相加、能否堆叠和好坏方向，页面按这份目录画图，不另抄一份。`locale` 决定名称用中文还是英文 |
 | GET | `/api/boards` | 内置仪表盘和自建仪表盘 |
-| GET | `/api/templates` | 可选用的仪表盘模板，目前是「规则执行观测」 |
-| GET | `/api/templates/:id` | 一份模板的完整内容，用来新建自建仪表盘 |
+| GET | `/api/datasets[/:id[/fields]]` | 数据集目录：系统数据集和自建表。列表带说明、记录数、更新时间和能力；单个数据集另带字段和推荐图表 |
+| GET | `/api/measures` | 内置指标的定义 |
+| GET、POST | `/api/views` | 列出、新建视图。视图存列、筛选条件组、最多 3 个排序、时间字段和每页条数 |
+| GET、PUT、DELETE | `/api/views/:id` | 读取、修改、删除视图。修改和删除要带读到的 `revision`，不是最新时返回 409 `revision_conflict`，并在 `current` 里给出最新版本 |
+| GET | `/api/views/:id/usage` | 删除前查看哪些组件用到这个视图 |
+| GET | `/api/templates[/:id]` | 仪表盘模板，带版本、所需数据集和字段，以及现在缺哪些。`operations` 还不能安装 |
+| POST | `/api/templates/:id/install` | 按模板新建一份独立的仪表盘。缺数据集或字段时拒绝，不写入 |
 | PUT | `/api/boards/:id` | 新建或整块替换。校验第 7.3、7.4 节，不合法则拒绝，不写入半份。`automation` 与 `conversations` 只能替换内容，不能改 id，也不能被新建接口占用 |
 | POST | `/api/boards/:id/copy` | 复制成一块新仪表盘，新 id，`builtin` 为假 |
 | DELETE | `/api/boards/:id` | 删除自建仪表盘。内置仪表盘拒绝删除 |
 | POST | `/api/boards/:id/reset` | 把内置仪表盘恢复成第 7.5 节。自建仪表盘拒绝 |
 | POST | `/api/query` | 计算一个仪表盘。body 为 `{ "board_id": "..." }` 时用已保存的；body 为一整个仪表盘时试算草稿，不写入。可选 `list_views`，键是组件 id，值是 `{ offset, filters }`，只决定分页列表和数据表表格画出哪一页，不写入仪表盘。返回每个组件的 `ComponentResult`。重建完成前不返回数字 |
+| POST | `/api/query` | body 带 `dataset_id` 或 `view_id` 时查询一个数据集：不带 `measures` 列出记录，带了就按 `dimensions` 和时间粒度汇总。没有数据时用 `empty` 说明原因，不适用的筛选列在 `ignored_filters` 里 |
+| POST | `/api/query/preview`、`/api/query/drilldown` | 前者试算，最多 20 行，可以带还没保存的视图；后者返回某一格背后的记录 |
 | POST | `/api/detail` | body 带 `board_id` 或同一份草稿、`component_id`、`key`，折线再带 `series_key`。返回这个 `key` 对应的明细，分页 |
 | POST | `/api/list` | 分页列表和数据表表格的翻页。body 带 `board_id` 或同一份草稿、`component_id`、`offset`，可带 `filters`。`filters` 的键是列表的列：`title`、`source`、`item_status`、`run_status`、`activity_on`。`title` 只匹配这一行显示的标题。字段筛选不在这次请求里，而在列表组件的 `attribute_filters`：键是正在显示的字段，值是 `{ contains }`、`{ any_of }`、`{ from, to }`、`{ within }`、`{ min, max }` 或 `{ empty }`。页面带上来的是还没保存的那一份。只在列表选定了一个渠道时生效。日期范围只匹配 `YYYY-MM-DD`，时间点范围只匹配以 `Z` 结尾的 UTC 时刻，数字范围只匹配普通十进制；格式不对的值不进入范围，不因此返回 400。返回分页列表的一页：`rows`、`total`、`offset`、`limit`。`offset` 超出时回到最后一页 |
 | GET | `/api/sources` | 分析库里出现过的会话渠道和各自的会话数。渠道名、字段名和字段类型优先用内核目录，内核没有时用 `source_names` 里上次记下的。`locale` 传给内核的渠道目录 |

@@ -1,6 +1,6 @@
 # 通用仪表盘技术设计
 
-- **状态**：协作基线
+- **状态**：协作基线。数据集目录、视图、统一查询和模板安装已实现，接口见 [`DESIGN.md`](DESIGN.md)。`FilterGroup` 已用于视图和查询，`LayoutSpec`、`PermissionSpec`、仪表盘 revision 和透视视图还没有做
 - **对应产品文档**：[`PRODUCT-FRAMEWORK.md`](PRODUCT-FRAMEWORK.md)
 - **对应验收文档**：[`ACCEPTANCE.md`](ACCEPTANCE.md)
 - **当前实现基线**：`src/main.mjs`、`src/catalog.mjs`、`src/boards.mjs`、`src/query.mjs`、`src/tables.mjs`、`src/tables-api.mjs`
@@ -447,21 +447,21 @@ owner > editor > viewer > link_readonly
 
 ### Phase 0
 
-- [ ] 新增 `Dataset`、`DatasetField`、`DatasetView`、`Measure` 类型和校验
-- [ ] 建立 `src/datasets.mjs` 和 `src/measures.mjs`
+- [x] 新增 `Dataset`、`DatasetField`、`DatasetView`、`Measure` 类型和校验
+- [x] 建立 `src/datasets.mjs` 和 `src/measures.mjs`
 - [ ] 定义 `FilterGroup`、`LayoutSpec`、`PermissionSpec`
-- [ ] 写旧配置迁移测试
-- [ ] 明确当前第三个模板的状态
+- [x] 写旧配置迁移测试
+- [x] 明确当前第三个模板的状态
 
 ### Phase 1
 
-- [ ] 实现数据集目录 API
-- [ ] 实现视图保存和查询
-- [ ] 将当前 `/api/catalog` 映射到统一目录
-- [ ] 增加通用 query preview
-- [ ] 增加空数据和 ignored filter 结果
-- [ ] 实现模板安装接口
-- [ ] 保持现有 `/api/boards` 兼容
+- [x] 实现数据集目录 API
+- [x] 实现视图保存和查询
+- [x] 将当前 `/api/catalog` 映射到统一目录
+- [x] 增加通用 query preview
+- [x] 增加空数据和 ignored filter 结果
+- [x] 实现模板安装接口
+- [x] 保持现有 `/api/boards` 兼容
 
 ### Phase 2+
 

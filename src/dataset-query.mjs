@@ -1,7 +1,7 @@
 import { createHash } from "node:crypto";
 import { ATTRIBUTE_WITHIN, FAILED_NOTE } from "./catalog.mjs";
 import { fieldType } from "./compute.mjs";
-import { fieldName } from "./datasets.mjs";
+import { choiceName, fieldName } from "./datasets.mjs";
 import { allOf, cleanFilters, conditionsOf, emptyFilters } from "./filters.mjs";
 import { MEASURE_TIME } from "./measure-table.mjs";
 import { resolveMeasure } from "./measures.mjs";
@@ -217,6 +217,7 @@ function summarise(engine, plan, options) {
   const { table, measures, dimensions, time, locale } = plan;
   const { groups, folded, selected, warnings } = arrange(engine, plan);
   const names = [...(time?.grain ? [TIME] : []), ...dimensions.map((field) => field.id)];
+  const labelOf = (name, key) => (key.key === OTHER || !table.byId.has(name) ? undefined : choiceName(table.byId.get(name), key.key, locale)) ?? key.label;
   const read = (rows) => Object.fromEntries(measures.map((measure, at) => {
     const { value } = measureRows(engine, table.id, measure.column, rows[at]);
     return [measure.id, value ?? (measure.empty === "zero" ? 0 : null)];
@@ -229,7 +230,7 @@ function summarise(engine, plan, options) {
   if (measures.some((measure) => measure.id === "failed_count")) warnings.push(FAILED_NOTE);
   if (folded) warnings.push(`另外 ${folded} 组合并为“其他”。`);
   return finish(engine, plan, options, {
-    rows: page.map((group) => ({ _key: group.key, ...Object.fromEntries(names.map((name, at) => [name, group.keys[at].key])), ...(names.length ? { _labels: Object.fromEntries(names.map((name, at) => [name, group.keys[at].label])) } : {}), ...read(group.rows) })),
+    rows: page.map((group) => ({ _key: group.key, ...Object.fromEntries(names.map((name, at) => [name, group.keys[at].key])), ...(names.length ? { _labels: Object.fromEntries(names.map((name, at) => [name, labelOf(name, group.keys[at])])) } : {}), ...read(group.rows) })),
     schema: [
       ...(time?.grain ? [{ id: TIME, label: fieldName(table.byId.get(time.field), locale), format: time.grain, role: "time" }] : []),
       ...dimensions.map((field) => ({ id: field.id, label: fieldName(field, locale), format: "text", role: "dimension" })),
@@ -250,6 +251,10 @@ function listRecords(engine, plan, options) {
   const ids = plan.request.columns ? listOf(plan.request.columns, 40, "显示的列").map((id) => engine.field(table.id, id).id) : view?.columns ?? own.slice(0, DEFAULT_COLUMNS).map((field) => field.id);
   const lost = ids.filter((id) => !table.byId.has(id));
   const sorts = plan.sorts.map((sort) => ({ ...sort, field_id: engine.field(table.id, sort.field_id).id }));
+  const cell = (row, id) => {
+    const found = engine.cell(table.id, row, id);
+    return found?.value == null ? found : { ...found, text: choiceName(table.byId.get(id), found.value, locale) ?? found.text };
+  };
   let page;
   let total;
   if (!sorts.length && !plan.time && !plan.filters.items.length) {
@@ -265,7 +270,7 @@ function listRecords(engine, plan, options) {
   return finish(engine, plan, options, {
     rows: page.map((row) => {
       const { target, record_id, label } = toDetail(engine, table, row, { rollup: "COUNT" });
-      return { _key: row.id, _record: { target, record_id, label }, ...Object.fromEntries(ids.map((id) => [id, table.byId.has(id) ? engine.cell(table.id, row, id) : null])) };
+      return { _key: row.id, _record: { target, record_id, label }, ...Object.fromEntries(ids.map((id) => [id, table.byId.has(id) ? cell(row, id) : null])) };
     }),
     schema: ids.map((id) => {
       const field = table.byId.get(id);

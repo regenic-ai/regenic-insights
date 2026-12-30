@@ -1,6 +1,7 @@
 import { axisLabel, formatClock, formatMeasure, stacksTokens } from "./display.mjs";
 import { WORDS } from "./words.mjs";
 import { tablesCss, tablesHtml, tablesScript } from "./page-tables.mjs";
+import { catalogCss, catalogHtml, catalogScript } from "./page-catalog.mjs";
 
 export function pageHtml() {
   return `<!doctype html>
@@ -379,6 +380,16 @@ export function pageHtml() {
   .preview .head { cursor: default; }
   .preview .hmenu, .preview .grip { display: none; }
   [hidden] { display: none !important; }
+  @media (max-width: 760px) {
+    .bar1, .toolbar { padding-left: 16px; padding-right: 16px; }
+    .canvas { grid-template-columns: minmax(0, 1fr); padding: 12px 16px 20px; }
+    .widget { grid-column: 1 !important; grid-row: auto / span var(--h, 4) !important; }
+    .head { cursor: default; }
+    .resize { display: none; }
+    .menu { right: 16px; }
+    .tools { opacity: 1; }
+    .head:has(.lsearch) { flex-wrap: wrap; }
+  }
 
   .detail-list button { display: flex; width: 100%; align-items: center; gap: 12px; padding: 10px 8px; border-radius: 8px; border-bottom: 1px solid var(--line); }
   .detail-list button:hover { background: var(--hover); }
@@ -386,7 +397,7 @@ export function pageHtml() {
   .detail-list time { color: var(--muted); font-size: 12px; font-variant-numeric: tabular-nums; }
 
   .text-link { margin-top: 10px; color: var(--accent); font-size: 12px; }
-${tablesCss}  .toast { position: fixed; left: 50%; bottom: 24px; transform: translate(-50%, 20px); display: flex; align-items: center; gap: 14px; padding: 10px 14px 10px 16px; border-radius: 10px; background: #1f2329; color: #fff; box-shadow: var(--shadow-lg); opacity: 0; pointer-events: none; transition: all .18s; z-index: 12; }
+${tablesCss}${catalogCss}  .toast { position: fixed; left: 50%; bottom: 24px; transform: translate(-50%, 20px); display: flex; align-items: center; gap: 14px; padding: 10px 14px 10px 16px; border-radius: 10px; background: #1f2329; color: #fff; box-shadow: var(--shadow-lg); opacity: 0; pointer-events: none; transition: all .18s; z-index: 12; }
   .toast.on { opacity: 1; transform: translate(-50%, 0); pointer-events: auto; }
   .toast button { color: #8fb1ff; font-weight: 600; }
 </style>
@@ -417,8 +428,8 @@ ${tablesCss}  .toast { position: fixed; left: 50%; bottom: 24px; transform: tran
 <aside class="panel" id="drawer">
   <div class="panel-head"><h2 id="drawer-title">添加组件</h2><button class="close" data-close type="button"></button></div>
   <div class="panel-body">
-    <div class="section"><div class="label">数据来源</div>
-      <div class="seg full" id="d-origin"><button type="button" data-v="measure">内置指标</button><button type="button" data-v="table">数据表</button></div>
+    <div class="section" id="f-origin"><div class="label">数据来源</div>
+      <div class="seg full" id="d-origin"><button type="button" data-v="measure">内置指标</button><button type="button" data-v="table">数据集</button></div>
     </div>
     <div class="section"><div class="label">图表类型</div><div class="types" id="types"></div></div>
     <div id="f-table" hidden></div>
@@ -460,7 +471,7 @@ ${tablesCss}  .toast { position: fixed; left: 50%; bottom: 24px; transform: tran
   <div class="panel-head"><h2 id="sheet-title">明细</h2><button class="close" data-close type="button"></button></div>
   <div class="panel-body"><div class="detail-list" id="sheet-body"></div></div>
 </aside>
-${tablesHtml}<div class="toast" id="toast"><span id="toast-text"></span><button id="toast-action" type="button"></button></div>
+${tablesHtml}${catalogHtml}<div class="toast" id="toast"><span id="toast-text"></span><button id="toast-action" type="button"></button></div>
 
 <script>
 const ICON = {
@@ -530,6 +541,7 @@ const WORDS = ${JSON.stringify(WORDS)};
 const $ = function (selector) { return document.querySelector(selector); };
 
 ${tablesScript}
+${catalogScript}
 ${axisLabel.toString()}
 ${formatClock.toString()}
 ${formatMeasure.toString()}
@@ -546,6 +558,8 @@ let saveTimer = null;
 let previewTimer = null;
 let toastTimer = null;
 let queryToken = 0;
+/** The period a preview outside the board is drawn for. */
+let previewRange = null;
 
 function meta(measure) { return MEASURES.filter(function (row) { return row[0] === measure; })[0]; }
 function labelOf(measure) { if (COLUMNS[measure]) return COLUMNS[measure].label; const row = meta(measure); return row ? row[1] : measure === LIST_MEASURE ? TEXT.orchestration : measure; }
@@ -633,7 +647,7 @@ function orderFields(source, fields) {
   });
 }
 async function loadNames() {
-  const results = await Promise.all([api("/api/sources?locale=" + encodeURIComponent(locale)), api("/api/recipes"), loadTables()]);
+  const results = await Promise.all([api("/api/sources?locale=" + encodeURIComponent(locale)), api("/api/recipes"), loadTables(), loadViews()]);
   const list = Array.isArray(results[0]) ? results[0] : [];
   const sourceNames = {};
   const fieldNames = {};
@@ -667,25 +681,86 @@ function namedSplit(component, data) {
   if (Array.isArray(data.rows) && !component.list_records) named.rows = data.rows.map(rename);
   return named;
 }
+/** Stored lists name fields of their table. While one is shown or edited, its columns are sorted into the groups the drawer offers. */
+const FIELD_TO_BASE = { channel: "source", item_status: "item_status", latest_run_status: "run", last_activity_at: "last_activity", latest_run_result: "result" };
+const BASE_TO_FIELDS = { source: ["channel"], item_status: ["item_status"], run: ["latest_run_status", "latest_run_at"], last_activity: ["last_activity_at"], result: ["latest_run_result"] };
+const FIELD_TO_SORT = { last_activity_at: "last_activity", latest_run_at: "last_run", display_name: "title", channel: "source", item_status: "item_status" };
+const SORT_TO_FIELD = { last_activity: "last_activity_at", last_run: "latest_run_at", title: "display_name", source: "channel" };
+function isConversationList(component) { return component.presentation === "list" && (!component.table || component.table === LIST_TABLE); }
+/** The order a list has before anyone picks one: the view's, or the time of its records. */
+function defaultSortOf(component) {
+  const first = ((viewOf(component.view_id) || {}).sorts || [])[0];
+  if (first) return { sort: sortNameOf(component, first.field_id), dir: first.direction };
+  if (isConversationList(component)) return { sort: "last_activity", dir: "desc" };
+  const time = (tableOf(component.table) || {}).time;
+  return time ? { sort: "field:" + time, dir: "desc" } : { sort: "", dir: "asc" };
+}
+function sortNameOf(component, id) {
+  if (!isConversationList(component)) return id.indexOf("field:") === 0 ? id : "field:" + id;
+  if (FIELD_TO_SORT[id]) return FIELD_TO_SORT[id];
+  const own = "attr:" + listScope(component) + ":";
+  return id.indexOf(own) === 0 ? "attr:" + id.slice(own.length) : "field:" + id;
+}
 function listModel(component) {
-  if (!component || component.presentation !== "list" || component.table !== "conversations" || !Array.isArray(component.columns)) return component;
-  const fieldToBase = { channel: "source", item_status: "item_status", latest_run_status: "run", last_activity_at: "last_activity", latest_run_result: "result" };
-  const base = [];
-  const fields = [];
-  component.columns.forEach(function (id) {
-    if (id === "latest_run_at") return;
-    if (fieldToBase[id]) base.push(fieldToBase[id]);
-    else fields.push(id);
+  if (!component || component.presentation !== "list" || component._model) return component;
+  const view = viewOf(component.view_id);
+  const chosen = defaultSortOf(component);
+  const order = component.sort
+    ? { sort: isConversationList(component) ? FIELD_TO_SORT[component.sort] || component.sort : sortNameOf(component, component.sort), sort_dir: component.sort_dir }
+    : { sort: chosen.sort, sort_dir: chosen.sort && chosen.dir !== naturalDir(chosen.sort) ? chosen.dir : undefined };
+  const model = Object.assign({}, component, order, { _model: true });
+  if (!model.sort) delete model.sort;
+  if (!model.sort_dir) delete model.sort_dir;
+  if (!isConversationList(component)) return Object.assign(model, { columns: ((view || component).columns || []).slice() });
+  model.table = LIST_TABLE;
+  // Lists saved before they named a table already use the groups.
+  if (!component.table) return model;
+  const ids = (view ? view.columns : component.columns || []);
+  const shown = ids.length ? ids : ["channel", "item_status", "latest_run_status", "latest_run_at"].concat(LIST_RUN_FIELDS, ["last_activity_at", "latest_run_result"]);
+  const own = "attr:" + listScope(component) + ":";
+  Object.assign(model, { base_columns: [], columns: [], other_attrs: [], table_fields: [], base_columns_rev: LIST_COLUMNS_REV, in_range: component.time_field === "last_activity_at" });
+  shown.forEach(function (id) {
+    if (FIELD_TO_BASE[id]) model.base_columns.push(FIELD_TO_BASE[id]);
+    else if (id.indexOf(own) === 0) model.columns.push(id.slice(own.length));
+    else if (id.indexOf("attr:") === 0) model.other_attrs.push(id);
+    // The time is part of the "latest run" column when both are there.
+    else if (id !== "display_name" && (id !== "latest_run_at" || shown.indexOf("latest_run_status") < 0)) model.table_fields.push(id);
   });
-  const sortMap = { last_activity_at: "last_activity", latest_run_at: "last_run", display_name: "title", channel: "source" };
-  return Object.assign({}, component, {
-    dataset: "conversations",
-    measure: LIST_MEASURE,
-    base_columns: base,
-    table_fields: fields,
-    sort: sortMap[component.sort] || component.sort,
-    in_range: component.time_field === "last_activity_at" || component.in_range === true
-  });
+  return model;
+}
+/** The way back. What a view decides is left out, so the list keeps following it. */
+function storedList(component) {
+  if (component.presentation !== "list" || !component._model) return component;
+  const stored = Object.assign({}, component);
+  const conversations = isConversationList(component);
+  if (conversations) {
+    const base = component.base_columns || LIST_BASE.map(function (column) { return column[0]; });
+    const fields = function (ids) { return ids.filter(function (id) { return base.indexOf(id) >= 0; }).reduce(function (all, id) { return all.concat(BASE_TO_FIELDS[id]); }, []); };
+    const scope = listScope(component);
+    const attributes = scope ? (component.columns || []).map(function (key) { return "attr:" + scope + ":" + key; }) : [];
+    stored.columns = fields(["source"]).concat(attributes, component.other_attrs || [], fields(["item_status", "run"]), component.table_fields || [], fields(["last_activity", "result"]));
+    stored.table = LIST_TABLE;
+    stored.time_field = component.in_range ? "last_activity_at" : "";
+    stored.sort = SORT_TO_FIELD[component.sort] || component.sort;
+  }
+  const usual = defaultSortOf(component);
+  if ((component.view_id || !conversations) && component.sort === usual.sort && sortDirOf(component) === usual.dir) {
+    delete stored.sort;
+    delete stored.sort_dir;
+  }
+  if (component.view_id) stored.columns = [];
+  ["_model", "dataset", "measure", "base_columns", "base_columns_rev", "other_attrs", "table_fields", "in_range"].forEach(function (key) { delete stored[key]; });
+  if (!stored.sort) delete stored.sort;
+  return stored;
+}
+/** Changes a saved list through its editing form, and puts it back in the stored form. */
+function updateStored(saved, change) {
+  const model = listModel(JSON.parse(JSON.stringify(saved)));
+  change(model);
+  sanitize(model);
+  const next = storedList(model);
+  Object.keys(saved).forEach(function (key) { delete saved[key]; });
+  Object.assign(saved, next);
 }
 function listScope(component) {
   return (component && component.source) || (current && current.filter && current.filter.channel) || "";
@@ -706,7 +781,7 @@ function resetListPages() {
   });
 }
 function listHeading(component) {
-  if (component.table && component.table !== "conversations") return component.title || TEXT.recordList;
+  if (!isConversationList(component)) return component.title || (viewOf(component.view_id) || {}).name || tableLabel(tableOf(component.table)) || TEXT.recordList;
   const channel = listScope(component);
   return channel ? sourceLabel(channel) : TEXT.allChannels;
 }
@@ -1009,8 +1084,9 @@ function savedComponent(id) {
   return current.components.filter(function (item) { return item.id === id; })[0];
 }
 function viewSnapshot(component) {
+  component = listModel(component);
   const sort = sortOf(component);
-  const snapshot = { sort: sort };
+  const snapshot = sort ? { sort: sort } : {};
   if (component.sort_dir && component.sort_dir !== naturalDir(sort)) snapshot.sort_dir = component.sort_dir;
   if (component.attribute_filters && Object.keys(component.attribute_filters).length) {
     snapshot.attribute_filters = JSON.parse(JSON.stringify(component.attribute_filters));
@@ -1024,7 +1100,7 @@ function setView(component, snapshot) {
 /** Lists carry a working copy so sort and filter clicks stay on screen until someone saves them. */
 function viewed(component) {
   if (component.presentation !== "list") return component;
-  const copy = JSON.parse(JSON.stringify(component));
+  const copy = listModel(JSON.parse(JSON.stringify(component)));
   const edits = viewEdits[listKey(component.id)];
   if (edits) setView(copy, edits);
   return copy;
@@ -1048,8 +1124,9 @@ function draft(savedOnly) {
       channel: current.filter.channel || "",
       recipe_id: current.filter.recipe_id || ""
     },
-    components: savedOnly ? current.components : current.components.map(viewed),
-    layout: current.layout
+    components: savedOnly ? current.components : current.components.map(function (component) { return storedList(viewed(component)); }),
+    layout: current.layout,
+    template: current.template
   };
 }
 
@@ -1147,6 +1224,9 @@ function render(result, tickets) {
 function place(card, cell) {
   card.style.gridColumn = (cell.x + 1) + " / span " + cell.w;
   card.style.gridRow = (cell.y + 1) + " / span " + cell.h;
+  // Narrow windows stack the cards in reading order.
+  card.style.setProperty("--h", cell.h);
+  card.style.order = cell.y * 12 + cell.x;
 }
 function cardHtml(component, data, withTools) {
   const tools = withTools
@@ -1156,7 +1236,7 @@ function cardHtml(component, data, withTools) {
   const list = component.presentation === "list"
     ? (conditions ? '<span class="conds" title="' + esc(conditions) + '">' + esc(conditions) + "</span>" : "") +
       (withTools ? '<span class="vstate" hidden></span>' : "") +
-      (withTools ? '<input class="lsearch" type="search" placeholder="' + TEXT.searchConversations + '" value="' + esc(listKeywords[listKey(component.id)] || "") + '">' : "")
+      (withTools ? '<input class="lsearch" type="search" placeholder="' + (isConversationList(component) ? TEXT.searchConversations : TEXT.searchRecords) + '" value="' + esc(listKeywords[listKey(component.id)] || "") + '">' : "")
     : "";
   const heading = component.presentation === "list" ? listHeading(component) : (component.title || autoTitle(component));
   const filterRow = component.presentation === "list" && withTools ? attributeFilterBar(component) : "";
@@ -1182,7 +1262,7 @@ function chartHtml(component, data) {
   if (component.presentation === "number") {
     const value = data.style === "zero" ? 0 : data.value;
     const muted = data.style === "empty" || data.style === "zero" || value == null;
-    const range = current.filter.range || {};
+    const range = previewRange || current.filter.range || {};
     const caption = component.measure === "unreplied_count" ? TEXT.now : component.table && !timeOf(component) ? TEXT.allTime : (TEXT[range.preset] || TEXT.chosenTime);
     return '<button type="button" class="metric-btn" data-key="all"><span class="metric' + (muted ? " muted" : "") + '">' + esc(fmt(component.measure, value, data.style, data.unit)) + '</span><span class="caption">' + esc(caption) + "</span></button>";
   }
@@ -1432,10 +1512,11 @@ const COLUMN_SORT = {
   last_activity: "last_activity"
 };
 const SORTS_DESC = ["last_activity", "last_run"];
-function sortOf(component) { component = listModel(component); return component.sort || "last_activity"; }
+function sortOf(component) { return listModel(component).sort || (isConversationList(component) ? "last_activity" : ""); }
 function naturalDir(sort) { return SORTS_DESC.indexOf(sort) >= 0 || sort.indexOf("field:") === 0 ? "desc" : "asc"; }
 function sortDirOf(component) {
-  return component.sort_dir === "asc" || component.sort_dir === "desc" ? component.sort_dir : naturalDir(sortOf(component));
+  const dir = listModel(component).sort_dir;
+  return dir === "asc" || dir === "desc" ? dir : naturalDir(sortOf(component));
 }
 function sortHead(component, sort, label, numeric) {
   if (!sort) return '<span class="' + (numeric ? "num" : "") + '" title="' + esc(label) + '">' + esc(label) + "</span>";
@@ -1458,12 +1539,10 @@ function headCell(component, id, sort, label, numeric, index) {
 }
 
 function shownBase(component) {
-  component = listModel(component);
   return Array.isArray(component.base_columns) ? component.base_columns : LIST_BASE.map(function (column) { return column[0]; });
 }
 
 function listColumns(component, data) {
-  component = listModel(component);
   const oneChannel = Boolean(listScope(component));
   const shown = shownBase(component);
   const present = {};
@@ -1487,7 +1566,9 @@ function listColumns(component, data) {
   });
   const source = base.filter(function (column) { return column.key === "source"; });
   const rest = base.filter(function (column) { return column.key !== "source"; });
-  const fields = (data.table_fields || []).map(function (field) {
+  // Without one channel in view, fields of several channels can stand side by side.
+  const others = oneChannel ? [] : (data.columns || []).filter(function (column) { return column.id.indexOf("attr:") === 0; });
+  const fields = others.concat(data.table_fields || []).map(function (field) {
     return {
       key: field.id,
       id: "field:" + field.id,
@@ -1508,8 +1589,7 @@ function listColumns(component, data) {
 }
 
 function listHtml(component, data) {
-  if (component.table && component.table !== "conversations") return recordListHtml(component, data);
-  component = listModel(component);
+  if (!isConversationList(component)) return recordListHtml(component, data);
   const oneChannel = Boolean(listScope(component));
   const columns = listColumns(component, data);
   const rows = data.rows || [];
@@ -1525,30 +1605,35 @@ function listHtml(component, data) {
         '<span class="name">' + (row.unreplied ? '<i title="' + TEXT.unreplied + '"></i>' : "") + esc(row.label) + "</span>" +
         columns.map(function (column) { return column.cell(row); }).join("") + "</button>";
     }).join("") + "</div></div>" +
-    pagerHtml(data, TEXT.items, '<label class="psize">' + TEXT.pageSize + '<select data-page-size>' + [10, 20, 50, 100].map(function (size) {
-      return '<option value="' + size + '"' + (size === data.limit ? " selected" : "") + ">" + size + "</option>";
-    }).join("") + "</select>" + TEXT.items + "</label>") + "</div>";
+    pagerHtml(data, TEXT.items, pageSizes(data.limit)) + "</div>";
 }
 
+function pageSizes(size) {
+  return '<label class="psize">' + TEXT.pageSize + '<select data-page-size>' + [10, 20, 50, 100].map(function (count) {
+    return '<option value="' + count + '"' + (count === size ? " selected" : "") + ">" + count + "</option>";
+  }).join("") + "</select>" + TEXT.items + "</label>";
+}
 function recordListHtml(component, data) {
-  const columns = data.columns || [];
+  const primary = ((tableOf(component.table) || {}).fields || [])[0] || { id: "", name: TEXT.records };
+  // The first column already shows what identifies the record.
+  const columns = (data.columns || []).filter(function (column) { return column.id !== primary.id; });
   const rows = data.rows || [];
   if (!data.total) return blank(TEXT.emptyRecords);
-  const template = "grid-template-columns:" + ["220px"].concat(columns.map(function () { return "140px"; })).join(" ");
-  return '<div class="list"><div class="lscroll"><div class="lhead" style="' + template + '"><span>' + TEXT.records + "</span>" +
-    columns.map(function (column) { return "<span>" + esc(column.name) + "</span>"; }).join("") +
+  const template = "grid-template-columns:" + [columnWidth(component, "title", "220px")].concat(columns.map(function (column) { return columnWidth(component, "field:" + column.id, "140px"); })).join(" ");
+  return '<div class="list"><div class="lscroll"><div class="lhead" style="' + template + '">' + headCell(component, "title", "field:" + primary.id, primary.name, false, 0) +
+    columns.map(function (column, index) { return headCell(component, "field:" + column.id, "field:" + column.id, column.name, column.numeric, index + 1); }).join("") +
     '</div><div class="lbody">' + rows.map(function (row) {
       return '<button type="button" class="lrow" style="' + template + '" data-key="' + esc(row.key) + '" data-target="' + esc(row.target || "") + '" data-id="' + esc(row.record_id || "") + '"' + (row.thread_id ? ' data-thread="' + esc(row.thread_id) + '"' : "") + ">" +
         '<span class="name">' + esc(row.label) + "</span>" +
         columns.map(function (column) {
           const cell = (row.cells || {})[column.id];
-          const text = cell && cell.error ? cell.error : cell && cell.number != null ? String(cell.number) : cell && cell.text ? cell.text : "";
-          return '<span class="soft" title="' + esc(text) + '">' + esc(text) + "</span>";
+          const text = cellText(column, cell);
+          return '<span class="soft' + (column.numeric ? " num" : "") + '" title="' + esc(cell && cell.error ? cell.error : text) + '">' + esc(text) + "</span>";
         }).join("") + "</button>";
-    }).join("") + "</div></div>" + pagerHtml(data, TEXT.items, "") + "</div>";
+    }).join("") + "</div></div>" + pagerHtml(data, TEXT.items, pageSizes(data.limit)) + "</div>";
 }
 function listConditions(component) {
-  component = listModel(component);
+  if (!isConversationList(component)) return "";
   const parts = [];
   const pick = function (table, values, prefix, noneKey) {
     return table.filter(function (row) { return (values || []).indexOf(row[0]) >= 0; }).map(function (row) { return prefix + choiceLabel(row[0], noneKey); });
@@ -1620,7 +1705,7 @@ function paintViewState(card, component) {
   node.onclick = function (event) { event.stopPropagation(); };
   node.querySelector("[data-vsave]").onclick = function () {
     const saved = savedComponent(component.id);
-    if (saved) setView(saved, viewSnapshot(component));
+    if (saved) updateStored(saved, function (item) { setView(item, viewSnapshot(component)); });
     delete viewEdits[listKey(component.id)];
     persist();
     paintViewState(card, component);
@@ -1936,10 +2021,7 @@ function setSort(card, component, sort, dir) {
 /** Widths, frozen columns and hidden columns are layout, so they save at once like moving a card. */
 function editLayout(component, change) {
   const saved = savedComponent(component.id);
-  if (saved) {
-    change(saved);
-    sanitize(saved);
-  }
+  if (saved) updateStored(saved, change);
   change(component);
   sanitize(component);
   syncEdits(component);
@@ -2067,7 +2149,8 @@ function paintHeaderMenu(pop, card, component, cell) {
   }
   if ((component.column_widths || {})[id]) tools.push(["width", ICON.width, "恢复默认列宽"]);
   if (tools.length) groups.push(tools);
-  if (index > 0) groups.push([["hide", ICON.hide, "隐藏这一列", false, "danger"]]);
+  // The columns of a view are changed in the view.
+  if (index > 0 && !component.view_id) groups.push([["hide", ICON.hide, "隐藏这一列", false, "danger"]]);
   pop.innerHTML = groups.map(function (items) {
     return items.map(function (item) {
       return '<button type="button" class="mi' + (item[3] ? " on" : "") + (item[4] ? " " + item[4] : "") + '" data-mi="' + item[0] + '">' + item[1] + "<span>" + esc(item[2]) + "</span></button>";
@@ -2095,7 +2178,9 @@ function paintHeaderMenu(pop, card, component, cell) {
         if (action === "width" && item.column_widths) delete item.column_widths[id];
         if (action === "hide" && key) item.columns = (item.columns || []).filter(function (column) { return column !== key; });
         if (action === "hide" && id.indexOf("field:") === 0) {
-          item.table_fields = (item.table_fields || []).filter(function (field) { return "field:" + field !== id; });
+          ["table_fields", "other_attrs"].concat(isConversationList(item) ? [] : "columns").forEach(function (part) {
+            if (item[part]) item[part] = item[part].filter(function (field) { return "field:" + field !== id; });
+          });
         } else if (action === "hide" && !key) {
           item.base_columns = shownBase(item).filter(function (column) { return column !== id; });
         }
@@ -2173,6 +2258,7 @@ function bindChart(card, component) {
   });
 }
 
+const narrow = window.matchMedia("(max-width: 760px)");
 function fits(id, x, y, w, h) {
   if (x < 0 || y < 0 || w < 3 || h < 2 || x + w > 12) return false;
   return current.layout.every(function (cell) {
@@ -2190,7 +2276,7 @@ function freeSlot(w, h) {
 }
 function drag(handle, card, onMove) {
   handle.onpointerdown = function (event) {
-    if (event.button !== 0 || (handle.classList.contains("head") && event.target.closest("button, input"))) return;
+    if (event.button !== 0 || narrow.matches || (handle.classList.contains("head") && event.target.closest("button, input"))) return;
     event.preventDefault();
     event.stopPropagation();
     const start = { px: event.clientX, py: event.clientY };
@@ -2266,9 +2352,9 @@ function closePanels() {
 $("#scrim").onclick = closePanels;
 
 
-function openDrawer(component) {
+function openDrawer(component, preset) {
   creating = !component;
-  draftComponent = component ? JSON.parse(JSON.stringify(component)) : {
+  draftComponent = component || preset ? JSON.parse(JSON.stringify(component || preset)) : {
     id: "c" + Date.now().toString(16),
     title: "",
     dataset: "work_runs",
@@ -2277,7 +2363,7 @@ function openDrawer(component) {
   };
   sanitize(draftComponent);
   // Generated titles used to be saved as if they had been typed.
-  if (draftComponent.table && draftComponent.title === autoTitle(draftComponent)) draftComponent.title = "";
+  if (draftComponent.table && draftComponent.presentation !== "list" && draftComponent.title === autoTitle(draftComponent)) draftComponent.title = "";
   sources = null;
   $("#drawer-title").textContent = creating ? TEXT.add : TEXT.edit;
   $("#d-delete").hidden = creating;
@@ -2290,21 +2376,20 @@ function paintDrawer() {
   document.querySelectorAll("#types button").forEach(function (button) {
     button.classList.toggle("on", button.dataset.type === type);
     button.onclick = function () {
+      const before = draftComponent.presentation;
+      if (button.dataset.type === before) return;
+      const conversations = isConversationList(draftComponent);
       draftComponent.presentation = button.dataset.type;
-      if (button.dataset.type === "list") {
-        if (!draftComponent.table) draftComponent.table = "conversations";
-        if (!draftComponent.columns) {
-          draftComponent.columns = draftComponent.table === "conversations"
-            ? ["channel", "item_status", "latest_run_status", "latest_run_at", "run_count", "completed_count", "failed_count", "uncached_input_tokens", "cache_read_tokens", "cache_write_tokens", "output_tokens", "last_activity_at", "latest_run_result"]
-            : [];
-        }
-        if (draftComponent.table === "conversations") draftComponent.time_field = "";
-      }
+      if (button.dataset.type === "list") pickList(draftComponent, draftComponent.table || LIST_TABLE, draftComponent.view_id);
+      else if (before === "list" && conversations && !draftComponent.view_id) delete draftComponent.table;
+      else if (before === "list") draftComponent.count_all = true;
       sanitize(draftComponent);
       paintDrawer();
     };
   });
-  const fromTable = Boolean(draftComponent.table) && draftComponent.presentation !== "list";
+  const isList = type === "list";
+  const fromTable = Boolean(draftComponent.table) && !isList;
+  $("#f-origin").hidden = isList;
   document.querySelectorAll("#d-origin button").forEach(function (button) {
     button.classList.toggle("on", (button.dataset.v === "table") === fromTable);
     button.onclick = function () {
@@ -2321,7 +2406,7 @@ function paintDrawer() {
     };
   });
   document.querySelector('#types [data-type="list"]').hidden = false;
-  $("#f-table").hidden = !fromTable;
+  $("#f-table").hidden = !fromTable && !isList;
   if (fromTable) {
     ["measure", "mode", "split", "grain", "list", "lsource", "lfields", "lsort", "lrange", "litem", "lrun"].forEach(function (name) { $("#f-" + name).hidden = true; });
     $("#f-title").hidden = false;
@@ -2358,21 +2443,25 @@ function paintDrawer() {
   $("#d-list").checked = draftComponent.list_records === true;
   $("#d-title").value = draftComponent.title || "";
   $("#d-title").placeholder = labelOf(draftComponent.measure);
-  const isList = type === "list";
   $("#f-measure").hidden = isList;
   $("#f-mode").hidden = type !== "bar";
   $("#f-split").hidden = isList || type === "number" || (type === "bar" && !draftComponent.split) || (type === "table" && draftComponent.list_records);
   $("#f-grain").hidden = !(type === "line" || (type === "bar" && !draftComponent.split));
   $("#f-list").hidden = type !== "table";
-  $("#f-title").hidden = isList;
-  $("#f-lsource").hidden = !isList;
-  $("#f-lfields").hidden = !isList;
-  $("#f-lsort").hidden = !isList;
-  $("#f-lrange").hidden = !isList;
-  $("#f-litem").hidden = !isList;
-  $("#f-lrun").hidden = !isList;
+  const conversations = isList && isConversationList(draftComponent);
+  $("#f-title").hidden = conversations;
+  $("#f-lsource").hidden = !conversations;
+  $("#f-lfields").hidden = !conversations || Boolean(draftComponent.view_id);
+  $("#f-lsort").hidden = !conversations || Boolean(draftComponent.view_id);
+  $("#f-lrange").hidden = !conversations;
+  $("#f-litem").hidden = !conversations;
+  $("#f-lrun").hidden = !conversations;
   if (type === "line" && (draftComponent.measures || []).length) $("#f-split").hidden = true;
   if (isList) {
+    paintListDrawer();
+    if (!conversations) $("#d-title").placeholder = listHeading(Object.assign({}, draftComponent, { title: "" }));
+  }
+  if (conversations) {
     paintSources();
     paintPills("#d-litem", labeledChoices(ITEM_FILTERS, "noneItem"), "item_statuses");
     paintPills("#d-lrun", labeledChoices(RUN_FILTERS, "noneRun"), "run_statuses");
@@ -2390,20 +2479,9 @@ function paintDrawer() {
   schedulePreview();
 }
 function sanitize(component) {
-  if (component.table) return sanitizeTable(component);
-  if (component.presentation === "list" && component.table && component.table !== "conversations") {
-    component.columns = (component.columns || []).filter(function (id, index, all) { return typeof id === "string" && id && all.indexOf(id) === index; }).slice(0, 20);
-    if (!component.sort) delete component.sort;
-    delete component.dataset; delete component.measure; delete component.split; delete component.grain; delete component.list_records; delete component.measures;
-    return;
-  }
-  if (component.presentation === "list" && component.table === "conversations") {
-    const view = listModel(component);
-    component.base_columns = view.base_columns;
-    component.table_fields = view.table_fields;
-    component.sort = view.sort;
-    if (view.in_range) component.in_range = true;
-  }
+  if (component.presentation === "list" && !isConversationList(component)) return sanitizeRecordList(component);
+  if (component.presentation === "list") Object.assign(component, listModel(component));
+  else if (component.table) return sanitizeTable(component);
   if (component.presentation === "list") {
     component.dataset = "conversations";
     component.measure = LIST_MEASURE;
@@ -2447,7 +2525,7 @@ function sanitize(component) {
     });
     if (Object.keys(filters).length) component.attribute_filters = filters;
     else delete component.attribute_filters;
-    if ((/^attr:/.test(component.sort || "") && shown.indexOf(component.sort.slice(5)) < 0) || (/^field:/.test(component.sort || "") && fields.indexOf(component.sort.slice(6)) < 0)) {
+    if ((/^attr:/.test(component.sort || "") && shown.indexOf(component.sort.slice(5)) < 0) || (/^field:/.test(component.sort || "") && fields.concat(component.other_attrs || []).indexOf(component.sort.slice(6)) < 0 && !component.view_id)) {
       component.sort = "last_activity";
       delete component.sort_dir;
     }
@@ -2460,7 +2538,7 @@ function sanitize(component) {
     const widths = {};
     Object.keys(component.column_widths || {}).forEach(function (id) {
       const width = component.column_widths[id];
-      const shownColumn = id === "title" || base.indexOf(id) >= 0 || (id.indexOf("attr:") === 0 && shown.indexOf(id.slice(5)) >= 0) || (id.indexOf("field:") === 0 && fields.indexOf(id.slice(6)) >= 0);
+      const shownColumn = id === "title" || base.indexOf(id) >= 0 || (id.indexOf("attr:") === 0 && shown.indexOf(id.slice(5)) >= 0) || (id.indexOf("field:") === 0 && fields.concat(component.other_attrs || []).indexOf(id.slice(6)) >= 0);
       if (shownColumn && Number.isInteger(width)) widths[id] = Math.min(800, Math.max(60, width));
     });
     if (Object.keys(widths).length) component.column_widths = widths;
@@ -2473,28 +2551,13 @@ function sanitize(component) {
       delete component.frozen_columns;
       delete component.frozen_columns_rev;
     }
-    if (component.table === "conversations") {
-      const base = Array.isArray(component.base_columns) ? component.base_columns : LIST_BASE.map(function (column) { return column[0]; });
-      const fieldToBase = { source: "channel", item_status: "item_status", run: "latest_run_status", last_activity: "last_activity_at", result: "latest_run_result" };
-      const columns = [];
-      base.forEach(function (key) {
-        if (key === "run") columns.push("latest_run_status", "latest_run_at");
-        else if (fieldToBase[key]) columns.push(fieldToBase[key]);
-      });
-      (component.table_fields || []).forEach(function (id) { if (columns.indexOf(id) < 0) columns.push(id); });
-      const tail = ["last_activity_at", "latest_run_result"].filter(function (id) { return columns.indexOf(id) >= 0; });
-      component.columns = columns.filter(function (id) { return tail.indexOf(id) < 0; }).concat(tail);
-      const sortMap = { last_activity: "last_activity_at", last_run: "latest_run_at", title: "display_name", source: "channel" };
-      component.sort = sortMap[component.sort] || component.sort;
-      component.time_field = component.in_range ? "last_activity_at" : "";
-      delete component.dataset; delete component.measure; delete component.base_columns; delete component.base_columns_rev; delete component.table_fields; delete component.in_range;
-    }
     return;
   }
   if (component.measure === LIST_MEASURE) component.measure = "run_count";
   delete component.sort; delete component.source; delete component.columns; delete component.base_columns; delete component.base_columns_rev; delete component.page_size; delete component.in_range;
   delete component.unreplied_only; delete component.item_statuses; delete component.run_statuses; delete component.attribute_filters; delete component.sort_dir;
-  delete component.column_widths; delete component.frozen_columns; delete component.table_fields;
+  delete component.column_widths; delete component.frozen_columns; delete component.frozen_columns_rev; delete component.table_fields; delete component.other_attrs; delete component._model;
+  delete component.view_id; delete component.time_field; delete component.filter;
   if (component.presentation === "bar" || component.presentation === "line" || (component.presentation === "table" && !component.list_records)) {
     const allowed = comparableWith(component);
     const seen = {};
@@ -2539,16 +2602,16 @@ function sanitize(component) {
 function schedulePreview() {
   clearTimeout(previewTimer);
   previewTimer = setTimeout(async function () {
-    const component = JSON.parse(JSON.stringify(draftComponent));
+    const component = storedList(JSON.parse(JSON.stringify(draftComponent)));
     dropUnfinished(component);
-    component.title = component.title || autoTitle(component);
+    if (component.presentation !== "list") component.title = component.title || autoTitle(component);
     const board = draft();
     board.components = [component];
     board.layout = [{ component_id: component.id, x: 0, y: 0, w: 12, h: 4 }];
     const result = await api("/api/query", "POST", board);
     const data = result.error ? { error: result.error } : ((result.components || [])[0] || {}).result || {};
     $("#preview").style.height = component.presentation === "list" ? "320px" : "";
-    $("#preview").innerHTML = cardHtml(component, data, false);
+    $("#preview").innerHTML = cardHtml(listModel(component), data, false);
   }, 200);
 }
 function compareTitle(component) {
@@ -2827,10 +2890,13 @@ $("#d-delete").onclick = function () {
   removeComponent(draftComponent);
 };
 $("#d-apply").onclick = function () {
-  if (draftComponent.presentation === "list") delete draftComponent.title;
+  // Conversation lists are headed by their channel. A title they were saved with is left as it is.
+  if (isConversationList(draftComponent)) draftComponent.title = draftComponent.title || "";
+  else if (draftComponent.presentation === "list") draftComponent.title = $("#d-title").value.trim();
   else draftComponent.title = $("#d-title").value.trim() || (draftComponent.table ? "" : autoTitle(draftComponent));
   sanitize(draftComponent);
   dropUnfinished(draftComponent);
+  draftComponent = storedList(draftComponent);
   resetListPage(draftComponent.id);
   delete viewEdits[listKey(draftComponent.id)];
   if (creating) {
@@ -2899,37 +2965,7 @@ async function menuAction(action) {
   if (action === "delete" && !deleteArmed) { deleteArmed = true; paintMenu(); return; }
   closeMenu();
   if (action === "tables") return openTables("");
-  if (action === "template") {
-    const templates = await api("/api/templates");
-    if (!Array.isArray(templates) || !templates.length) return;
-    $("#menu").innerHTML = templates.map(function (item) {
-      return '<button type="button" data-template="' + esc(item.id) + '">' + ICON.plus + esc(item.title) + "</button>";
-    }).join("");
-    $("#menu").hidden = false;
-    $("#menu").querySelectorAll("button").forEach(function (button) {
-      button.onclick = async function (event) {
-        event.stopPropagation();
-        closeMenu();
-        const id = "board_" + Date.now().toString(16);
-        const source = await api("/api/templates/" + encodeURIComponent(button.dataset.template));
-        if (source.error) return toast(source.error);
-        const created = await api("/api/boards/" + encodeURIComponent(id), "PUT", {
-          ...source,
-          id: id,
-          title: button.textContent.trim() || source.title,
-          builtin: false,
-          filter: { ...(source.filter || {}), timezone: (source.filter && source.filter.timezone) || localZone }
-        });
-        if (created.error) return toast(created.error);
-        boards.push(created);
-        current = created;
-        paintChrome();
-        query();
-        startRename(id);
-      };
-    });
-    return;
-  }
+  if (action === "template") return openWizard("templates");
   if (action === "copy") {
     const copied = await api("/api/boards/" + encodeURIComponent(current.id) + "/copy", "POST");
     if (copied.error) return toast(copied.error);
@@ -2970,6 +3006,8 @@ document.addEventListener("click", function (event) { if (!event.target.closest(
 document.addEventListener("keydown", function (event) {
   if (event.key !== "Escape" || document.querySelector(".apop")) return;
   if (document.querySelector(".task")) { document.querySelector(".task").remove(); return; }
+  if ($("#wizard").classList.contains("on")) { closeWizard(); return; }
+  if (viewDraft && $("#tables").classList.contains("on")) { leaveView(closeViewEditor); return; }
   if (!$("#t-field").hidden && $("#tables").classList.contains("on")) { $("#tf-close").click(); return; }
   if ($("#tables").classList.contains("on")) { closeTables(); return; }
   closeMenu();
@@ -3007,25 +3045,13 @@ document.addEventListener("focusout", hideTip);
 document.addEventListener("pointerdown", hideTip);
 document.addEventListener("scroll", hideTip, true);
 document.documentElement.addEventListener("pointerleave", hideTip);
-$("#new-board").onclick = async function () {
-  const id = "board_" + Date.now().toString(16);
-  const created = await api("/api/boards/" + encodeURIComponent(id), "PUT", {
-    id: id, title: TEXT.newBoard, builtin: false,
-    filter: { range: { kind: "relative", preset: "last_7_days" }, timezone: localZone },
-    components: [], layout: []
-  });
-  if (created.error) return toast(created.error);
-  boards.push(created);
-  current = created;
-  render({ components: [] });
-  startRename(id);
-};
+$("#new-board").onclick = function () { openWizard("templates"); };
 setInterval(function () {
   api("/api/status").then(function (next) {
     const caughtUp = next.caught_up_at !== status.caught_up_at;
     status = next;
     paintSync();
-    const busy = $("#drawer").classList.contains("on") || $("#tables").classList.contains("on") || $(".dragging") || renamingId !== null;
+    const busy = $("#drawer").classList.contains("on") || $("#tables").classList.contains("on") || $("#wizard").classList.contains("on") || $(".dragging") || renamingId !== null;
     if (caughtUp && current && !busy) query();
   });
 }, 15000);

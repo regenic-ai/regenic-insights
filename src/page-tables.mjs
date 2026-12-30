@@ -55,7 +55,7 @@ export const tablesCss = String.raw`
   .area.code { font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 12px; min-height: 120px; }
   .crow { display: flex; align-items: center; gap: 6px; margin-bottom: 8px; }
   .crow .select, .crow .text { flex: 1; min-width: 0; padding: 0 6px; }
-  .crow .narrow { flex: 0 0 88px; }
+  .crow .narrow { flex: 0 0 104px; text-overflow: ellipsis; }
   .crow > button { flex: none; width: 24px; height: 24px; display: grid; place-items: center; border-radius: 6px; color: var(--muted); }
   .crow > button:hover { background: var(--hover); color: var(--bad); }
   .crow > button svg { width: 13px; height: 13px; }
@@ -143,9 +143,9 @@ function lostName(key, kind) { return REMOVED[key] ? REMOVED[key] + "（已删�
 function tablePicks(value) {
   const group = function (label, system) {
     const list = TABLES.filter(function (table) { return table.system === system; });
-    return list.length ? '<optgroup label="' + label + '">' + picks(list.map(function (table) { return [table.id, table.name]; }), value) + "</optgroup>" : "";
+    return list.length ? '<optgroup label="' + label + '">' + picks(list.map(function (table) { return [table.id, tableLabel(table)]; }), value) + "</optgroup>" : "";
   };
-  return (value && !tableOf(value) ? '<option value="' + esc(value) + '" selected>' + esc(lostName(value, "数据表")) + "</option>" : "") + group("自建表", false) + group("系统表", true);
+  return (value && !tableOf(value) ? '<option value="' + esc(value) + '" selected>' + esc(lostName(value, "数据集")) + "</option>" : "") + group(TEXT.ownDatasets, false) + group(TEXT.systemDatasets, true);
 }
 function formatNumber(value, format) {
   const kind = (format || {}).formatter || "digital";
@@ -165,7 +165,7 @@ function formatNumber(value, format) {
   return Number(scaled).toLocaleString("zh-CN", options) + (kind === "percentage_rounded" ? "%" : "");
 }
 async function loadTables() {
-  const result = await api(zoned("/api/tables"));
+  const [result] = await Promise.all([api(zoned("/api/tables")), loadDatasets()]);
   if (!result.tables) return result.error || "";
   TABLES = result.tables;
   FUNCTIONS = result.functions || [];
@@ -177,15 +177,17 @@ async function loadTables() {
 
 async function openTables(id) {
   closeFilterPopovers();
-  const problem = await loadTables();
+  const [problem] = await Promise.all([loadTables(), loadViews()]);
   if (problem) return toast(problem);
   tableChanged = false;
+  tableTab = "data";
   $("#tables").classList.add("on");
   showTable(tableOf(id) ? id : (TABLES.filter(function (table) { return !table.system; })[0] || TABLES[0]).id);
 }
 async function closeTables() {
   closeFilterPopovers();
   $("#tables").classList.remove("on");
+  viewDraft = null;
   fieldDraft = null;
   $("#t-field").hidden = true;
   if (!tableChanged) return;
@@ -198,9 +200,10 @@ function showTable(id) {
   tableOffset = 0;
   fieldDraft = null;
   $("#t-field").hidden = true;
+  viewDraft = null;
   $("#t-grid").innerHTML = "";
   paintTables();
-  loadRows();
+  loadTab();
 }
 /** After a change: read the definitions again, then draw. */
 async function refreshTables() {
@@ -208,18 +211,18 @@ async function refreshTables() {
   await loadTables();
   if (!tableOf(openTable)) return showTable(TABLES[0].id);
   paintTables();
-  await loadRows();
+  await loadTab();
 }
 /** Deleting leaves whatever used it in place, so say first what will stop working. With "change", the same for a new type. */
 async function confirmRemove(name, path, act, change) {
-  const used = await api("/api/tables/" + path);
+  const used = await api(path.charAt(0) === "/" ? path : "/api/tables/" + path);
   if (used.error) return toast(used.error);
-  const list = (used.fields || []).concat(used.components || []);
+  const list = (used.fields || []).concat(used.views || [], used.components || []);
   if (change && !list.length) return act();
   const box = document.createElement("div");
   box.className = "task";
   box.innerHTML = '<div role="dialog" aria-modal="true"><h2>' + (change ? "修改" : "删除") + "「" + esc(name) + "」？</h2>" +
-    (list.length ? "<p>" + (change ? "下面这些用到了它，改完后结果可能变化或算不出来：" : "下面这些用到了它。它们会保留，但会显示算不出来，重新选择后恢复：") + "</p><ul>" + list.map(function (item) { return "<li>" + esc(item) + "</li>"; }).join("") + "</ul>" : "<p>没有其他字段或组件用到它。</p>") +
+    (list.length ? "<p>" + (change ? "下面这些用到了它，改完后结果可能变化或算不出来：" : "下面这些用到了它。它们会保留，但会显示算不出来，重新选择后恢复：") + "</p><ul>" + list.map(function (item) { return "<li>" + esc(item) + "</li>"; }).join("") + "</ul>" : "<p>没有其他字段、视图或组件用到它。</p>") +
     '<footer><button class="btn plain" type="button" data-no>取消</button><button class="btn ' + (change ? "primary" : "remove") + '" type="button" data-yes>' + (change ? "修改" : "删除") + '</button></footer></div>';
   document.body.appendChild(box);
   const close = function () { box.remove(); };
@@ -253,20 +256,21 @@ function toastUndo(text, token) {
 function paintTables() {
   const items = function (system) {
     return TABLES.filter(function (table) { return table.system === system; }).map(function (table) {
-      return '<button type="button" class="item' + (table.id === openTable ? " on" : "") + '" data-table="' + esc(table.id) + '" title="' + esc(table.name) + '">' + esc(table.name) + "</button>";
+      return '<button type="button" class="item' + (table.id === openTable ? " on" : "") + '" data-table="' + esc(table.id) + '" title="' + esc(tableLabel(table)) + '"' + (table.id === openTable ? ' aria-current="page"' : "") + '><span>' + esc(tableLabel(table)) + "</span><small>" + esc(countText(table.id)) + "</small></button>";
     }).join("");
   };
-  $("#t-nav").innerHTML = "<h2>数据表</h2>" +
-    '<div class="cap"><span>自建表</span><button type="button" id="t-new" title="新建数据表">' + ICON.plus + "</button></div>" + (items(false) || '<p class="none">点右边的加号新建</p>') +
-    '<div class="cap"><span>系统表</span></div>' + items(true);
-  $("#t-nav").querySelectorAll("[data-table]").forEach(function (button) { button.onclick = function () { showTable(button.dataset.table); }; });
+  $("#t-nav").innerHTML = "<h2>" + TEXT.datasets + "</h2>" +
+    '<div class="cap"><span>' + TEXT.ownDatasets + '</span><button type="button" id="t-new" title="' + TEXT.newDataset + '">' + ICON.plus + "</button></div>" + (items(false) || '<p class="none">' + TEXT.newDatasetHint + "</p>") +
+    '<div class="cap"><span>' + TEXT.systemDatasets + "</span></div>" + items(true);
+  $("#t-nav").querySelectorAll("[data-table]").forEach(function (button) { button.onclick = function () { leaveView(function () { showTable(button.dataset.table); }); }; });
   $("#t-new").onclick = async function () {
     const taken = TABLES.map(function (table) { return table.name; });
-    let name = "新数据表";
-    for (let index = 2; taken.indexOf(name) >= 0; index += 1) name = "新数据表 " + index;
+    let name = "新数据集";
+    for (let index = 2; taken.indexOf(name) >= 0; index += 1) name = "新数据集 " + index;
     const made = await api("/api/tables", "POST", { name: name });
     if (made.error) return toast(made.error);
     openTable = made.id;
+    tableTab = "data";
     tableOffset = 0;
     fieldDraft = null;
     $("#t-field").hidden = true;
@@ -275,15 +279,15 @@ function paintTables() {
     $("#t-name").select();
   };
   const table = tableOf(openTable);
-  $("#t-head").innerHTML = (table.system ? "<h3>" + esc(table.name) + "</h3>" : '<input class="text" id="t-name" maxlength="60" title="表名" value="' + esc(table.name) + '">') +
-    '<div class="grow"></div>' +
-    (table.system ? "" : '<button class="btn danger" id="t-remove" type="button">' + "删除这张表" + "</button>") +
-    '<button class="btn plain" id="t-add-field" type="button">' + ICON.plus + "<span>添加字段</span></button>" +
-    '<button class="btn primary" id="t-done" type="button">完成</button>';
-  const note = table.note || (table.system ? "这些数据来自 Regenic，只能看。可以添加查找引用和公式字段。" : "");
-  $("#t-note").textContent = note;
-  $("#t-note").hidden = !note;
-  $("#t-done").onclick = closeTables;
+  $("#t-head").innerHTML = (table.system ? "<h3>" + esc(tableLabel(table)) + "</h3>" : '<input class="text" id="t-name" maxlength="60" title="表名" value="' + esc(table.name) + '">') +
+    tabsHtml() + '<div class="grow"></div>' +
+    (table.system ? "" : '<button class="btn danger" id="t-remove" type="button">' + TEXT.removeDataset + "</button>") +
+    '<button class="btn plain" id="t-add-field" type="button"' + (tableTab === "views" ? " hidden" : "") + ">" + ICON.plus + "<span>" + TEXT.addField + "</span></button>" +
+    '<button class="btn plain" id="t-add-view" type="button"' + (tableTab === "views" ? "" : " hidden") + ">" + ICON.plus + "<span>" + TEXT.newView + "</span></button>" +
+    '<button class="btn primary" id="t-done" type="button">' + TEXT.doneAction + "</button>";
+  paintDatasetNote();
+  bindTabs();
+  $("#t-done").onclick = function () { leaveView(closeTables); };
   $("#t-add-field").onclick = function () { editField(null); };
   if (table.system) return;
   $("#t-name").onchange = async function () {
@@ -585,7 +589,7 @@ function lookupHtml(table, draft, section) {
     section("怎么汇总", '<select class="select" id="tf-aggregate">' + picks(AGGREGATE_NAMES, draft.aggregate) + "</select>" +
       (draft.aggregate === "latest" ? '<div style="margin-top:8px"><select class="select" id="tf-order">' + fieldPicks(from.fields, draft.order_by, "按哪个字段取最新", draft.from) + "</select></div>" : "")) +
     (from.time || (from.scope || []).length ? section("算哪些记录", '<select class="select" id="tf-follow">' + picks([["", "全部记录"], ["board", "只算仪表盘筛选范围内的记录"]], draft.follow_board ? "board" : "") + "</select>" +
-      (draft.follow_board ? '<p class="tnote">在仪表盘上跟着日期、渠道和链路筛选变化。数据表和下面的预览里没有筛选，按全部记录算。</p>' : "")) : "");
+      (draft.follow_board ? '<p class="tnote">在仪表盘上跟着日期、渠道和链路筛选变化。数据集和下面的预览里没有筛选，按全部记录算。</p>' : "")) : "");
 }
 function bindField(table, draft) {
   const again = function () { paintField(); };
@@ -696,18 +700,21 @@ function scheduleFieldPreview() {
 
 function groupPicks(table) { return table.fields.filter(function (field) { return field.type !== "id"; }); }
 function timeOf(component) {
-  return component.time_field == null ? (tableOf(component.table) || {}).time || "" : component.time_field;
+  if (component.time_field != null) return component.time_field;
+  const view = viewOf(component.view_id);
+  // A list on a view shows everything in it unless the view names a time.
+  return (view && (view.time_field || (component.presentation === "list" ? "" : null))) ?? ((tableOf(component.table) || {}).time || "");
 }
 function autoTitle(component) {
   if (!component.table) return labelOf(component.measure);
-  const table = tableOf(component.table) || { name: "数据表" };
+  const table = tableOf(component.table) || { name: "数据集" };
   const names = component.count_all ? [table.name + "数"] : (component.series || []).map(function (item) { return (fieldOf(component.table, item.field_id) || { name: "字段" }).name; });
   const groups = (component.group_by || []).map(function (group) { return (fieldOf(component.table, group.field_id) || { name: "字段" }).name; });
   return (groups.length ? "按" + groups.join("、") + " · " : "") + names.join(" · ");
 }
 /** Gives a table component the shape the chart functions draw. A card on the board also remembers how its columns and groups are named, for its details; the preview in the drawer draws another page and must not. */
 function chartView(component, data, remember) {
-  if (!component.table) return component;
+  if (!component.table || component.presentation === "list") return component;
   (data.columns || []).forEach(function (column) { COLUMNS[column.key] = column; });
   if (remember) {
     const names = (GROUPS[component.id] = {});
@@ -725,8 +732,8 @@ function dropUnfinished(component) {
   if (!component.filter.conditions.length) delete component.filter;
 }
 function sanitizeTable(component) {
-  ["dataset", "measure", "measures", "split", "grain", "list_records", "sort", "sort_dir", "source", "columns", "base_columns", "base_columns_rev", "page_size", "in_range", "unreplied_only", "item_statuses", "run_statuses", "attribute_filters", "column_widths", "frozen_columns", "frozen_columns_rev", "table_fields"].forEach(function (key) { delete component[key]; });
-  const type = component.presentation === "list" ? (component.presentation = "table") : component.presentation;
+  ["dataset", "measure", "measures", "split", "grain", "list_records", "sort", "sort_dir", "source", "columns", "base_columns", "base_columns_rev", "page_size", "in_range", "unreplied_only", "item_statuses", "run_statuses", "attribute_filters", "column_widths", "frozen_columns", "frozen_columns_rev", "table_fields", "other_attrs", "_model"].forEach(function (key) { delete component[key]; });
+  const type = component.presentation;
   const table = tableOf(component.table);
   if (!table) return;
   const limit = type === "number" || type === "pie" ? 1 : type === "table" ? 8 : 4;
@@ -767,13 +774,50 @@ function operatorsFor(field) {
 }
 const SORT_NAMES = [["", "默认排序"], ["value/desc", "数值从高到低"], ["value/asc", "数值从低到高"], ["group/asc", "名称从前到后"], ["group/desc", "名称从后到前"]];
 
+function conditionSection(component, table, section) {
+  const filter = component.filter || { conditions: [] };
+  return section("筛选", (filter.conditions.length > 1 ? '<div class="crow"><select class="select" id="dt-conjunction">' + picks([["and", "所有条件都满足"], ["or", "满足任意一个"]], filter.conjunction || "and") + "</select></div>" : "") +
+    filter.conditions.map(function (condition, index) {
+      const field = fieldOf(table.id, condition.field_id);
+      const bare = condition.operator === "isEmpty" || condition.operator === "isNotEmpty";
+      return '<div class="cbox" data-filter="' + index + '"><div class="crow"><select class="select" data-field>' + fieldPicks(table.fields, condition.field_id, null, table.id) + '</select><select class="select narrow" data-operator>' + picks(operatorsFor(field), condition.operator) + '</select><button type="button" data-drop title="移除">' + ICON.close + "</button></div>" +
+        (bare ? "" : '<div class="crow">' + valueInput(field, condition.value, "value") + "</div>") + "</div>";
+    }).join("") + '<button type="button" class="addlink" id="dt-filter">＋ 添加条件</button>');
+}
+function timeSection(component, times, section) {
+  return section("仪表盘的时间范围", '<select class="select" id="dt-time">' + picks([["", "不按时间筛选"]].concat(times.map(function (field) { return [field.id, "按「" + field.name + "」筛选"]; })), timeOf(component)) + "</select>");
+}
+function bindConditions(component, table, change) {
+  const box = $("#f-table");
+  if ($("#dt-conjunction")) $("#dt-conjunction").onchange = function () { component.filter.conjunction = $("#dt-conjunction").value; change(); };
+  box.querySelectorAll("[data-filter]").forEach(function (node) {
+    const part = function (name, handler) { const input = node.querySelector("[data-" + name + "]"); if (input) input[input.tagName === "BUTTON" ? "onclick" : "onchange"] = function () { handler(input.value); change(); }; };
+    const at = Number(node.dataset.filter);
+    const condition = component.filter.conditions[at];
+    part("field", function (value) {
+      condition.field_id = value;
+      condition.operator = operatorsFor(fieldOf(table.id, value))[0][0];
+      delete condition.value;
+    });
+    part("operator", function (value) { condition.operator = value; if (value === "isEmpty" || value === "isNotEmpty") delete condition.value; });
+    part("value", function (value) { condition.value = readValue(fieldOf(table.id, condition.field_id), value); });
+    part("drop", function () { component.filter.conditions.splice(at, 1); });
+  });
+  $("#dt-filter").onclick = function () {
+    const field = groupPicks(table)[0];
+    if (!component.filter) component.filter = { conjunction: "and", conditions: [] };
+    component.filter.conditions.push({ field_id: field.id, operator: operatorsFor(field)[0][0] });
+    change();
+  };
+}
+
 function paintTableDrawer() {
   const component = draftComponent;
   const type = component.presentation;
   const table = tableOf(component.table);
   const box = $("#f-table");
   const section = function (label, body, hint) { return '<div class="section"><div class="label">' + label + (hint ? '<span class="hint">' + hint + "</span>" : "") + "</div>" + body + "</div>"; };
-  let html = section("数据表", '<select class="select" id="dt-table">' + tablePicks(component.table) + '</select><button class="text-link" id="dt-open" type="button">打开数据表，添加字段或公式</button>');
+  let html = section(TEXT.dataset, '<select class="select" id="dt-table">' + tablePicks(component.table) + '</select><button class="text-link" id="dt-open" type="button">' + TEXT.openDataset + "</button>") + viewSection(component, section);
   if (table) {
     const numeric = table.fields.filter(isNumeric);
     const series = component.series || [];
@@ -795,16 +839,9 @@ function paintTableDrawer() {
           (index > 0 ? '<button type="button" data-drop title="移除">' + ICON.close + "</button>" : "") + "</div>";
       }).join("") + (second && groups.length < 2 ? '<button type="button" class="addlink" id="dt-group">＋ 再按一个字段分组</button>' : ""));
     }
-    const filter = component.filter || { conditions: [] };
-    html += section("筛选", (filter.conditions.length > 1 ? '<div class="crow"><select class="select" id="dt-conjunction">' + picks([["and", "所有条件都满足"], ["or", "满足任意一个"]], filter.conjunction || "and") + "</select></div>" : "") +
-      filter.conditions.map(function (condition, index) {
-        const field = fieldOf(table.id, condition.field_id);
-        const bare = condition.operator === "isEmpty" || condition.operator === "isNotEmpty";
-        return '<div class="cbox" data-filter="' + index + '"><div class="crow"><select class="select" data-field>' + fieldPicks(table.fields, condition.field_id, null, table.id) + '</select><select class="select narrow" data-operator>' + picks(operatorsFor(field), condition.operator) + '</select><button type="button" data-drop title="移除">' + ICON.close + "</button></div>" +
-          (bare ? "" : '<div class="crow">' + valueInput(field, condition.value, "value") + "</div>") + "</div>";
-      }).join("") + '<button type="button" class="addlink" id="dt-filter">＋ 添加条件</button>');
+    html += conditionSection(component, table, section);
     const times = table.fields.filter(isDated);
-    html += section("仪表盘的时间范围", '<select class="select" id="dt-time">' + picks([["", "不按时间筛选"]].concat(times.map(function (field) { return [field.id, "按「" + field.name + "」筛选"]; })), timeOf(component)) + "</select>");
+    html += timeSection(component, times, section);
     html += section("数字格式", formatRow(component.number_format, "dt"), "默认跟随字段");
   }
   box.innerHTML = html;
@@ -813,6 +850,7 @@ function paintTableDrawer() {
   on("#dt-table", function (value) { pickTable(component, value); });
   $("#dt-open").onclick = function () { openTables(component.table); };
   if (!table) return;
+  bindViewSection(component, change);
   document.querySelectorAll("#dt-mode button").forEach(function (button) {
     button.onclick = function () {
       if (button.dataset.v === "count") component.count_all = true;
@@ -856,26 +894,8 @@ function paintTableDrawer() {
     component.group_by.push({ field_id: next.id });
     change();
   };
-  on("#dt-conjunction", function (value) { component.filter.conjunction = value; });
-  parts("[data-filter]", function (node, part) {
-    const at = Number(node.dataset.filter);
-    const condition = component.filter.conditions[at];
-    part("field", function (value) {
-      condition.field_id = value;
-      condition.operator = operatorsFor(fieldOf(table.id, value))[0][0];
-      delete condition.value;
-    });
-    part("operator", function (value) { condition.operator = value; if (value === "isEmpty" || value === "isNotEmpty") delete condition.value; });
-    part("value", function (value) { condition.value = readValue(fieldOf(table.id, condition.field_id), value); });
-    part("drop", function () { component.filter.conditions.splice(at, 1); });
-  });
-  $("#dt-filter").onclick = function () {
-    const field = groupPicks(table)[0];
-    if (!component.filter) component.filter = { conjunction: "and", conditions: [] };
-    component.filter.conditions.push({ field_id: field.id, operator: operatorsFor(field)[0][0] });
-    change();
-  };
-  on("#dt-time", function (value) { if (value === (table.time || "")) delete component.time_field; else component.time_field = value; });
+  bindConditions(component, table, change);
+  bindTime(component, change);
   bindFormat("dt", function () { return component.number_format; }, function (format) { if (format) component.number_format = format; else delete component.number_format; change(); });
 }
 `;

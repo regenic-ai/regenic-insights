@@ -135,6 +135,20 @@ test("the dataset query gives the same numbers as the dashboards", () => lab(({ 
   assert.deepEqual(recipes.rows.map((row) => [row._labels.recipe_id, row.run_count, row.failed_count]), [["规则一", 3, 1], ["规则二", 2, 0]]);
 }));
 
+test("choices of Regenic fields follow the language, and connector choices keep their own names", () => lab(({ store, engine }) => {
+  fill(store);
+  const read = (locale) => {
+    const rows = queryDataset(engine(), { dataset_id: "work_runs", columns: ["status"], filters: { logic: "and", items: [{ field_id: "id", operator: "equals", value: "r2" }] } }, { locale }).rows;
+    const groups = queryDataset(engine(), { dataset_id: "work_runs", measures: ["run_count"], dimensions: ["status"], time: WEEK }, { locale }).rows;
+    const options = describeDataset(engine(), "work_runs", { locale, detail: true }).fields.find((item) => item.id === "status").options;
+    return [rows[0].status, groups.find((row) => row.status === "failed")._labels.status, options.find((item) => item.value === "failed").label];
+  };
+  assert.deepEqual(read("zh"), [{ text: "失败", value: "failed" }, "失败", "失败"]);
+  assert.deepEqual(read("en"), [{ text: "Failed", value: "failed" }, "Failed", "Failed"]);
+  const channel = describeDataset(engine(), "conversations", { locale: "en", detail: true }).fields.find((item) => item.id === "attr:crm:status");
+  assert.equal(channel.options[0].label, "已发布");
+}));
+
 test("days follow the time zone of the query", () => lab(({ store, engine }) => {
   fill(store);
   const days = (timezone) => queryDataset(engine(timezone), { dataset_id: "work_runs", measures: ["run_count"], time: { relative: "last_7_days", grain: "day" } }).rows.filter((row) => row.run_count).map((row) => [row.time, row.run_count]);

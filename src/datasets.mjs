@@ -1,5 +1,5 @@
 import { DATASETS, MEASURE_INFO, MEASURES } from "./catalog.mjs";
-import { dependencies, fieldType } from "./compute.mjs";
+import { dependencies, DIRECTIONS, fieldType, ITEM_STATUS, RUN_STATUS, TRIGGERS } from "./compute.mjs";
 import { FILTER_OPERATORS } from "./filters.mjs";
 import { MEASURE_TIME } from "./measure-table.mjs";
 import { BoardError } from "./shared.mjs";
@@ -32,6 +32,13 @@ const FIELD_NAMES = {
   is_unreplied: "Unreplied now", last_activity_at: "Last activity", unit_kind: "Kind", direction: "Direction", occurred_at: "Time", kind: "Kind", attempts: "Attempts", name: "Name", enabled: "Enabled",
   one: "One", completed_sample: "Completed sample", failed_sample: "Failed sample", failure_sample: "Failure sample", unanswered: "No reply", inbound_sample: "Inbound sample",
 };
+/** Choices of Regenic's own fields in English. Connector and own choices keep the label they came with. */
+const CHOICE_NAMES = new Map([
+  [RUN_STATUS, { running: "Running", waiting_human: "Waiting", completed: "Completed", failed: "Failed", cancelled: "Cancelled" }],
+  [ITEM_STATUS, { open: "Open", running: "Running", waiting_human: "Waiting", done: "Done", failed: "Failed", skipped: "Skipped" }],
+  [TRIGGERS, { push: "Push", pull: "Scheduled", manual: "Manual" }],
+  [DIRECTIONS, { inbound: "Inbound", outbound: "Outbound" }],
+]);
 const OWN_NOTE = { zh: "自建的数据集，可以直接填写和修改。", en: "Your own dataset. Rows can be typed in and changed." };
 const VERSION = 1;
 
@@ -41,6 +48,10 @@ export function datasetName(table, locale = "zh") {
 
 export function fieldName(field, locale = "zh") {
   return field.system && languageOf(locale) === "en" ? FIELD_NAMES[field.id] ?? field.name : field.name;
+}
+
+export function choiceName(field, value, locale = "zh") {
+  return (languageOf(locale) === "en" ? CHOICE_NAMES.get(field.labels)?.[value] : undefined) ?? field.labels?.[value];
 }
 
 /**
@@ -98,7 +109,7 @@ function describeField(engine, table, field, locale) {
     operators: usable ? FILTER_OPERATORS[result] ?? FILTER_OPERATORS.any : [],
     source: field.system ? "regenic" : computed ? field.type : "own",
     ...(field.helper ? { helper: true } : {}),
-    ...(field.options ? { options: field.options.map((value) => ({ value, label: field.labels?.[value] ?? value })) } : {}),
+    ...(field.options ? { options: field.options.map((value) => ({ value, label: choiceName(field, value, locale) ?? value })) } : {}),
     ...(field.type === "link" ? { link: { dataset_id: field.link_table, multiple: false } } : {}),
     ...(field.format ? { format: field.format } : {}),
     ...(lost ? { unavailable: lost } : {}),
