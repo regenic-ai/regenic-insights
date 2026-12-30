@@ -53,7 +53,6 @@ export function validateBoard(input, database) {
   if (!input || typeof input.id !== "string" || !input.id.trim()) throw new BoardError("仪表盘缺少 id");
   if (typeof input.title !== "string" || !input.title.trim()) throw new BoardError("仪表盘缺少标题");
   if (!Array.isArray(input.components) || !Array.isArray(input.layout)) throw new BoardError("仪表盘缺少组件或布局");
-  if (input.components.length > 12) throw new BoardError("一个仪表盘最多 12 个组件");
   const filter = input.filter ?? {};
   const components = input.components;
   const seen = new Set();

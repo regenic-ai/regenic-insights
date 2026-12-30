@@ -97,7 +97,7 @@ export function hasCostField(definitions) {
 
 /**
  * The cost used to be a built-in measure. Components that showed it read the field instead; a table that mixed it with other
- * measures hands it to a component of its own, or, when the board has no room for one, becomes a table of fields that keeps every column.
+ * measures hands it to a component of its own.
  * Without the field there was nothing to show, so it is taken out.
  */
 export function moveCostMeasure(board, kept) {
@@ -111,7 +111,7 @@ export function moveCostMeasure(board, kept) {
     const moved = { id: component.id, title: component.title, table: "work_runs", presentation: component.presentation, series: [{ field_id: COST, rollup: "SUM" }], ...(groups.length ? { group_by: groups } : {}) };
     if (others.length) {
       const id = `${component.id}_cost`;
-      if (kept && cell && board.components.length < 12 && !board.components.some((item) => item.id === id)) {
+      if (kept && cell && !board.components.some((item) => item.id === id)) {
         component.measure = others[0];
         component.measures = others.slice(1);
         if (!component.measures.length) delete component.measures;

@@ -895,21 +895,6 @@ test("boards that showed the old cost measure keep the amount as a field", () =>
     assert.deepEqual(drawn.daily.buckets.map((bucket) => bucket.value).filter(Boolean), [30, 30]);
     assert.equal(drawn.lines.series[0].points.length, 7);
     assert.deepEqual(openBoards(path, store.database, true, true).get("rules"), kept);
-    // With no room for another component, the table keeps every column, the amount among them.
-    const full = JSON.parse(saved);
-    for (let n = full.boards.rules.components.length; n < 12; n += 1) {
-      full.boards.rules.components.push(work(`more${n}`, "run_count", "number"));
-      full.boards.rules.layout.push({ component_id: `more${n}`, x: 0, y: 20 + 2 * n, w: 3, h: 2 });
-    }
-    full.boards.rules.components[0].measures.push("failure_rate");
-    writeFileSync(path, JSON.stringify(full));
-    const roomless = openBoards(path, store.database, true, true).get("rules");
-    assert.equal(roomless.components.length, 12);
-    const table = queryBoard(store.database, validateBoard(roomless), now, definitions).components[0].result;
-    assert.deepEqual(table.columns.map((column) => column.label), ["运行次数", "输出 token", "估算金额", "失败率（平均）"]);
-    // Four runs, one of them failed, as the old failure rate counted.
-    assert.deepEqual(table.rows.map((row) => [row.label, ...row.series.map((item) => item.value)]), [["规则一", 4, 60, 60, 0.25]]);
-    assert.deepEqual(openBoards(path, store.database, true, true).get("rules"), roomless);
     writeFileSync(path, saved);
     const bare = validateBoard(openBoards(path, store.database).get("rules"));
     assert.deepEqual(bare.components.map((component) => component.id), ["mixed", "runs"]);

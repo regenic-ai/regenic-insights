@@ -10,6 +10,8 @@ import { migrateListBaseColumns, migrateListFrozenColumns, validateBoard, BoardE
 const reservedIds = () => Object.keys(builtinBoards());
 /** 1 moved list migrations out of every query and onto open. 2 turned conversation lists into record lists. 3 brings back connector columns that 2 dropped. */
 export const BOARDS_REV = 3;
+/** 1 stops installing the old built-in dashboards, and removes the ones nobody changed. */
+export const DEFAULTS_REV = 1;
 
 /** In tab order. */
 export function builtinBoards() {
@@ -108,6 +110,7 @@ export function openBoards(path, database, ready = true, costKept = false) {
   const boards = saved.boards;
   let choicesRev = saved.choices_rev;
   let rev = saved.rev;
+  let defaultsRev = saved.defaults_rev;
   const records = () => (ready ? database : false);
   const before = saved.rev === 2 ? load(`${path}.before-rev-2`).boards : {};
   const migrate = () => {
@@ -140,30 +143,32 @@ export function openBoards(path, database, ready = true, costKept = false) {
       rev = BOARDS_REV;
       migrated = true;
     }
+    if ((defaultsRev ?? 0) < DEFAULTS_REV) {
+      for (const id of reservedIds()) {
+        const board = boards[id];
+        if (!board) continue;
+        // Revision 1 means nobody saved a change. A board that was edited stays, and can be deleted.
+        if (board.builtin !== false && (!Number.isInteger(board.revision) || board.revision <= 1)) delete boards[id];
+        else if (board.builtin) {
+          board.builtin = false;
+        }
+      }
+      defaultsRev = DEFAULTS_REV;
+      migrated = true;
+    }
     return migrated;
   };
   const backup = existsSync(path) && (saved.rev ?? 0) < BOARDS_REV;
   if (backup) copyFileSync(path, `${path}.before-rev-${BOARDS_REV}`);
   let migrated = migrate();
-  for (const [id, builtin] of Object.entries(builtinBoards())) {
-    if (!boards[id]) boards[id] = builtin;
-    boards[id].id = id;
-    boards[id].builtin = true;
-    if (!Number.isInteger(boards[id].revision) || boards[id].revision < 1) {
-      boards[id].revision = 1;
-      migrated = true;
-    }
-  }
-  if (migrated) persist(path, boards, choicesRev, rev);
+  if (migrated) persist(path, boards, choicesRev, rev, defaultsRev);
   return {
     databaseReady() {
       ready = true;
-      if (migrate()) persist(path, boards, choicesRev, rev);
+      if (migrate()) persist(path, boards, choicesRev, rev, defaultsRev);
     },
     list() {
-      const reserved = reservedIds();
-      const own = Object.values(boards).filter((board) => !reserved.includes(board.id));
-      return reserved.map((id) => boards[id]).concat(own);
+      return Object.values(boards);
     },
     get(id) {
       return boards[id] ? structuredClone(boards[id]) : null;
@@ -177,14 +182,9 @@ export function openBoards(path, database, ready = true, costKept = false) {
       if (current && wanted !== current.revision) {
         throw new BoardError("这个仪表盘刚刚在别处改过。请重新打开后再修改", 409, "revision_conflict", { current: structuredClone(current) });
       }
-      const board = validateBoard({ ...input, revision: current ? current.revision + 1 : 1 }, records());
-      if (reservedIds().includes(board.id)) {
-        board.builtin = true;
-      } else if (board.builtin) {
-        throw new BoardError("自建仪表盘不能标记为内置");
-      }
+      const board = validateBoard({ ...input, revision: current ? current.revision + 1 : 1, builtin: false }, records());
       boards[board.id] = board;
-      persist(path, boards, choicesRev, rev);
+      persist(path, boards, choicesRev, rev, defaultsRev);
       return structuredClone(board);
     },
     /** Component filters store an option by its text, so they follow when it is renamed in its table. */
@@ -199,12 +199,12 @@ export function openBoards(path, database, ready = true, costKept = false) {
           }
         }
       }
-      if (changed) persist(path, boards, choicesRev, rev);
+      if (changed) persist(path, boards, choicesRev, rev, defaultsRev);
     },
     /** Adds a board made from a template. The board is checked as a whole first, so a failure leaves nothing behind. */
     install(input) {
       const next = validateBoard({ ...structuredClone(input), id: newBoardId(), builtin: false, revision: 1 }, records());
-      persist(path, { ...boards, [next.id]: next }, choicesRev, rev);
+      persist(path, { ...boards, [next.id]: next }, choicesRev, rev, defaultsRev);
       boards[next.id] = next;
       return structuredClone(next);
     },
@@ -219,20 +219,19 @@ export function openBoards(path, database, ready = true, costKept = false) {
         revision: 1,
       }, records());
       boards[next.id] = next;
-      persist(path, boards, choicesRev, rev);
+      persist(path, boards, choicesRev, rev, defaultsRev);
       return structuredClone(next);
     },
     remove(id) {
-      if (reservedIds().includes(id)) throw new BoardError("内置仪表盘不能删除");
       if (!boards[id]) throw new BoardError("仪表盘不存在", 404);
       delete boards[id];
-      persist(path, boards, choicesRev, rev);
+      persist(path, boards, choicesRev, rev, defaultsRev);
     },
     reset(id) {
       const builtin = builtinBoards()[id];
       if (!builtin) throw new BoardError("只有内置仪表盘可以重置");
-      boards[id] = { ...builtin, revision: (boards[id]?.revision ?? 1) + 1 };
-      persist(path, boards, choicesRev, rev);
+      boards[id] = { ...builtin, builtin: false, revision: (boards[id]?.revision ?? 1) + 1 };
+      persist(path, boards, choicesRev, rev, defaultsRev);
       return structuredClone(boards[id]);
     },
   };
@@ -295,17 +294,18 @@ function load(path) {
       boards: parsed.boards && typeof parsed.boards === "object" ? parsed.boards : {},
       choices_rev: Number.isInteger(parsed.choices_rev) ? parsed.choices_rev : 0,
       rev: Number.isInteger(parsed.rev) ? parsed.rev : 0,
+      defaults_rev: Number.isInteger(parsed.defaults_rev) ? parsed.defaults_rev : 0,
     };
   } catch {
     // A damaged file is set aside instead of being overwritten, so its boards can still be recovered.
     if (existsSync(path)) renameSync(path, `${path}.damaged-${Date.now()}`);
-    return { boards: {}, choices_rev: 0, rev: 0 };
+    return { boards: {}, choices_rev: 0, rev: 0, defaults_rev: 0 };
   }
 }
 
-function persist(path, boards, choicesRev = CHOICES_REV, rev = BOARDS_REV) {
+function persist(path, boards, choicesRev = CHOICES_REV, rev = BOARDS_REV, defaultsRev = DEFAULTS_REV) {
   mkdirSync(dirname(path), { recursive: true });
   const draft = `${path}.tmp`;
-  writeFileSync(draft, JSON.stringify({ rev, boards, choices_rev: choicesRev }));
+  writeFileSync(draft, JSON.stringify({ rev, boards, choices_rev: choicesRev, defaults_rev: defaultsRev }));
   renameSync(draft, path);
 }

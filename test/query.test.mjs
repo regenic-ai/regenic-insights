@@ -128,7 +128,7 @@ test("rejects a pie of failure rate, keeps boards outside the analytics file, an
     const detail = queryDetail(store.database, board, { component_id: "by", key: "other" }, now);
     assert.equal(detail.total, 2);
     store.reset();
-    assert.equal(saved.get("automation").title, "自动化效果");
+    assert.equal(saved.list().length, 0);
   } finally {
     rmSync(root, { recursive: true, force: true });
   }
@@ -1181,29 +1181,41 @@ test("a summary table mixes counts and tokens", () => {
   }
 });
 
-test("built-in boards come from one definition, and a saved rules board stays as it was", () => {
+test("opening does not install default boards, and an untouched default is removed", () => {
   const { store, root } = tempStore();
   try {
     const path = join(root, "boards.json");
+    assert.deepEqual(openBoards(path, store.database).list(), []);
     const { automation, conversations } = builtinBoards();
     const own = { ...automation, id: "board_own", title: "我的", builtin: false };
     const rules = { ...boardTemplates().rules, id: "rules", builtin: false, title: "规则执行观测" };
-    writeFileSync(path, JSON.stringify({ boards: { board_own: own, automation: { ...automation, title: "改过名" }, conversations, rules } }));
+    writeFileSync(path, JSON.stringify({ boards: { board_own: own, automation: { ...automation, title: "改过名", revision: 2 }, conversations, rules } }));
     const boards = openBoards(path, store.database);
     assert.deepEqual(boards.list().map((board) => [board.id, board.title, board.builtin]), [
-      ["automation", "改过名", true],
-      ["conversations", "会话响应", true],
       ["board_own", "我的", false],
+      ["automation", "改过名", false],
       ["rules", "规则执行观测", false],
     ]);
+    assert.equal(boards.get("conversations"), null);
     assert.equal(boards.get("automation").components.some((item) => item.id === "orchestration"), true);
+    boards.remove("automation");
     boards.remove("rules");
+    assert.equal(boards.get("automation"), null);
     assert.equal(boards.get("rules"), null);
     assert.equal(boardTemplates().rules.title, "规则执行观测");
     for (const board of Object.values(builtinBoards())) {
       assert.deepEqual(validateBoard(board, store.database).components, board.components);
     }
     assert.equal(queryBoard(store.database, builtinBoards().automation, now).components.length, 10);
+    const many = {
+      id: "many",
+      title: "多",
+      builtin: false,
+      filter: { range: { kind: "relative", preset: "last_7_days" }, timezone: "UTC" },
+      components: Array.from({ length: 13 }, (_, index) => ({ id: `n${index}`, title: `数${index}`, dataset: "work_runs", measure: "run_count", presentation: "number" })),
+      layout: Array.from({ length: 13 }, (_, index) => ({ component_id: `n${index}`, x: (index % 4) * 3, y: Math.floor(index / 4) * 2, w: 3, h: 2 })),
+    };
+    assert.equal(validateBoard(many, store.database).components.length, 13);
   } finally {
     rmSync(root, { recursive: true, force: true });
   }

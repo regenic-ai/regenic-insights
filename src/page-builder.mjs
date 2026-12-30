@@ -82,7 +82,6 @@ export const builderHtml = String.raw`
 `;
 
 export const builderScript = String.raw`
-const BOARD_MAX = 12;
 const FILTER_OPS = Object.keys(CHART_OPS).reduce(function (found, key) { found[CHART_OPS[key]] = key; return found; }, {});
 /** What the chart on the page shows. Null while a list is edited. */
 let draftSpec = null;
@@ -296,8 +295,7 @@ async function openDrawer(component, preset) {
   $("#d-apply").textContent = creating ? TEXT.addToBoard : TEXT.doneAction;
   $("#b-target").hidden = !creating || boards.length < 2;
   $("#b-boards").innerHTML = boards.map(function (board) {
-    const full = (board.components || []).length >= BOARD_MAX;
-    return '<option value="' + esc(board.id) + '"' + (board.id === current.id ? " selected" : "") + (full && board.id !== current.id ? " disabled" : "") + ">" + esc(board.title + (full ? TEXT.bracketOpen + TEXT.boardFull + TEXT.bracketClose : "")) + "</option>";
+    return '<option value="' + esc(board.id) + '"' + (board.id === current.id ? " selected" : "") + ">" + esc(board.title) + "</option>";
   }).join("");
   $("#b-boards").onchange = function () { targetBoard = boards.filter(function (board) { return board.id === $("#b-boards").value; })[0]; schedulePreview(); };
   $("#b-more").open = false;
@@ -540,7 +538,6 @@ $("#d-delete").onclick = function () {
 };
 $("#d-apply").onclick = function () {
   const board = creating ? targetBoard || current : current;
-  if (creating && board.components.length >= BOARD_MAX) return toast(say("boardIsFull", { name: board.title, n: BOARD_MAX }));
   if (draftSpec) {
     draftSpec.title = draftSpec.title.trim();
     draftComponent = chartOf(draftSpec).component;

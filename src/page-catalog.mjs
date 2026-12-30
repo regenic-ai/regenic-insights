@@ -366,7 +366,6 @@ let wizardBack = null;
 function openWizard(step) {
   closeMenu();
   closeFilterPopovers();
-  if (!current) return;
   wizardBack = document.activeElement;
   wizard = { step: step, range: "last_7_days" };
   $("#wizard").classList.add("on");
@@ -454,11 +453,40 @@ async function showTemplate(id) {
     const count = item.required_fields.filter(function (field) { return field.dataset_id === dataset.id; }).length;
     return "<li>" + ICON.check + "<span>" + esc(dataset.name) + "<small>" + esc(say("fieldsFound", { n: count })) + "</small></span></li>";
   }).join("");
-  wizardFrame('<div class="wtwo">' + miniLayout(item.components, item.layout, true) + "<div><h3>" + esc(item.name) + "</h3><p>" + esc(item.description) + "</p><h4>" + esc(TEXT.needsTitle) + '</h4><ul class="needs">' + lost + found + "</ul>" + (lost ? '<button class="text-link" type="button" id="w-check">' + esc(TEXT.checkAgain) + "</button>" : "") +
-    "<h4>" + esc(say("contains", { n: item.components.length })) + "</h4><p>" + esc(item.components.map(function (component) { return component.title; }).join("、")) + '</p><p class="picked">' + esc(say("templateCopyHint", { version: item.version })) + "</p></div></div>",
+  wizardFrame('<div class="wsplit"><div><h3>' + esc(item.name) + "</h3><p>" + esc(item.description) + "</p><h4>" + esc(TEXT.needsTitle) + '</h4><ul class="needs">' + lost + found + "</ul>" + (lost ? '<button class="text-link" type="button" id="w-check">' + esc(TEXT.checkAgain) + "</button>" : "") +
+    '<p class="picked">' + esc(say("templateCopyHint", { version: item.version })) + '</p></div><div class="wview"><div class="top"><span>' + esc(TEXT.preview) + '</span><div class="grow"></div><div class="seg" id="w-range">' + ["today", "last_7_days", "last_30_days"].map(function (range) { return '<button type="button" data-v="' + range + '"' + (range === wizard.range ? ' class="on"' : "") + ">" + esc(TEXT[range]) + "</button>"; }).join("") + '</div></div><div id="w-notice"></div><div class="wgrid" id="w-grid"></div></div></div>',
     nameField(typed || item.name) + '<p class="terror" id="w-error" role="alert"></p><button class="btn plain" type="button" id="w-back">' + esc(TEXT.back) + '</button><button class="btn primary" type="button" id="w-go"' + (item.ready ? "" : " disabled") + ">" + esc(TEXT.installOpen) + "</button>");
+  const draw = async function () {
+    const mine = (wizardTicket += 1);
+    const range = { kind: "relative", preset: wizard.range };
+    $("#w-grid").innerHTML = '<div class="vempty" style="grid-column:1/-1"><p>' + esc(TEXT.loading) + "</p></div>";
+    const result = await api("/api/query", "POST", { id: "preview", title: "preview", builtin: false, filter: { range: range, timezone: localZone }, components: item.components, layout: item.layout });
+    if (mine !== wizardTicket || !wizard) return;
+    const results = {};
+    (result.components || []).forEach(function (entry) { results[entry.id] = entry.result; });
+    previewRange = range;
+    $("#w-grid").innerHTML = result.error ? '<div class="vempty" style="grid-column:1/-1"><p>' + esc(result.error) + "</p></div>" : "";
+    if (!result.error) item.layout.forEach(function (cell) {
+      const component = item.components.filter(function (entry) { return entry.id === cell.component_id; })[0];
+      if (!component) return;
+      const card = document.createElement("article");
+      card.className = "widget";
+      place(card, cell);
+      card.innerHTML = cardHtml(component, results[component.id] || {}, false);
+      card.querySelectorAll("button").forEach(function (button) { button.tabIndex = -1; });
+      $("#w-grid").appendChild(card);
+    });
+    previewRange = null;
+  };
+  const setRange = function (range) {
+    wizard.range = range;
+    $("#w-range").querySelectorAll("button").forEach(function (button) { button.classList.toggle("on", button.dataset.v === range); });
+    draw();
+  };
+  $("#w-range").querySelectorAll("button").forEach(function (button) { button.onclick = function () { setRange(button.dataset.v); }; });
   $("#w-back").onclick = function () { goWizard("templates"); };
   if ($("#w-check")) $("#w-check").onclick = function () { showTemplate(id); };
+  draw();
   $("#w-go").onclick = async function () {
     $("#w-go").disabled = true;
     const made = await api(localized("/api/templates/" + encodeURIComponent(id) + "/install"), "POST", { title: $("#w-name").value.trim(), timezone: localZone });

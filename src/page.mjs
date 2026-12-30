@@ -816,13 +816,13 @@ function applyTheme(theme) {
   TEXT = String(locale).toLowerCase().indexOf("en") === 0 ? WORDS.en : WORDS.zh;
   document.documentElement.lang = String(locale).toLowerCase().indexOf("en") === 0 ? "en" : "zh";
   paintCopy();
-  if (changed && boards.length) {
+  if (changed) {
     applyCatalog(null);
     api("/api/catalog?locale=" + encodeURIComponent(locale)).then(function (catalog) {
       applyCatalog(catalog);
       return loadNames();
     }).then(function () {
-      if (current) paintChrome();
+      paintChrome();
       DETAILS = {};
       closePanels();
       if (inData()) return openData(openTable);
@@ -862,27 +862,39 @@ function applyCatalog(catalog) {
   });
 }
 
+function paintNoBoards() {
+  $("#canvas").innerHTML = '<div class="empty-board"><h2>' + TEXT.noBoards + "</h2><p>" + TEXT.noBoardsHint + '</p><button class="btn primary" type="button" id="empty-new">' + ICON.plus + "<span>" + TEXT.newBoardTitle + "</span></button></div>";
+  $("#empty-new").onclick = function () { openWizard("templates"); };
+}
+function paintOpenFailed(text) {
+  $("#canvas").innerHTML = '<div class="empty-board"><h2>' + TEXT.openFailed + "</h2><p>" + esc(text || TEXT.requestFailed) + "</p></div>";
+}
+
 async function boot() {
-  applyCatalog(await api("/api/catalog?locale=" + encodeURIComponent(locale)));
-  status = await api("/api/status");
-  boards = await api("/api/boards");
-  if (!Array.isArray(boards)) boards = [];
-  boards.forEach(function (board) {
-    if (board && board.filter) board._savedRecipe = board.filter.recipe_id || "";
-  });
-  const wanted = (current && current.id) || params.get("board") || "automation";
-  current = boards.filter(function (board) { return board.id === wanted; })[0] || boards[0];
-  if (urlRecipe && current && current.filter && !current.filter.recipe_id) current.filter.recipe_id = urlRecipe;
-  if (!status.rebuilding) sources = await loadNames();
-  if (current) paintChrome();
-  else paintSync();
-  if (status.rebuilding) {
-    $("#canvas").innerHTML = '<div class="loading"><strong>正在整理数据</strong><span>' +
-      esc((status.progress || TEXT.rebuilding) + "，完成后显示仪表盘") + "</span></div>";
-    setTimeout(boot, 1500);
-    return;
+  try {
+    applyCatalog(await api("/api/catalog?locale=" + encodeURIComponent(locale)));
+    status = await api("/api/status");
+    boards = await api("/api/boards");
+    if (!Array.isArray(boards)) boards = [];
+    boards.forEach(function (board) {
+      if (board && board.filter) board._savedRecipe = board.filter.recipe_id || "";
+    });
+    const wanted = (current && current.id) || params.get("board") || "";
+    current = boards.filter(function (board) { return board.id === wanted; })[0] || boards[0] || null;
+    if (urlRecipe && current && current.filter && !current.filter.recipe_id) current.filter.recipe_id = urlRecipe;
+    if (!status.rebuilding) sources = await loadNames();
+    paintChrome();
+    if (status.rebuilding) {
+      $("#canvas").innerHTML = '<div class="loading"><strong>正在整理数据</strong><span>' +
+        esc((status.progress || TEXT.rebuilding) + "，完成后显示仪表盘") + "</span></div>";
+      setTimeout(boot, 1500);
+      return;
+    }
+    if (!current) return paintNoBoards();
+    await query();
+  } catch (error) {
+    paintOpenFailed(error && error.message);
   }
-  await query();
 }
 
 function paintSync() {
@@ -897,13 +909,13 @@ function paintSync() {
 function paintChrome() {
   $("#tabs").innerHTML = boards.map(function (board) {
     if (board.id === renamingId) return '<input class="tab-input" id="rename" value="' + esc(board.title) + '">';
-    return '<button type="button" class="tab' + (board.id === current.id && !inData() ? " on" : "") + '" data-id="' + esc(board.id) + '" title="双击重命名">' + esc(board.title) + "</button>";
+    return '<button type="button" class="tab' + (current && board.id === current.id && !inData() ? " on" : "") + '" data-id="' + esc(board.id) + '" title="双击重命名">' + esc(board.title) + "</button>";
   }).join("");
   $("#data-tab").classList.toggle("on", inData());
   $("#data-tab").onclick = function () { if (!inData()) openData(""); };
   document.querySelectorAll("#tabs .tab").forEach(function (tab) {
     tab.onclick = function () {
-      if (tab.dataset.id === current.id && !inData()) return;
+      if (current && tab.dataset.id === current.id && !inData()) return;
       leaveData();
       current = boards.filter(function (board) { return board.id === tab.dataset.id; })[0];
       paintChrome();
@@ -930,6 +942,11 @@ function paintChrome() {
       if (event.key === "Escape") done(false);
     };
     rename.onblur = function () { done(true); };
+  }
+  $(".toolbar").hidden = !current;
+  if (!current) {
+    paintSync();
+    return;
   }
   document.querySelectorAll("#preset button").forEach(function (button) {
     const range = current.filter.range || {};
@@ -1129,6 +1146,7 @@ async function saveNow() {
 }
 
 async function query() {
+  if (!current) return paintNoBoards();
   const token = ++queryToken;
   const tickets = {};
   current.components.forEach(function (component) {
@@ -1141,6 +1159,7 @@ async function query() {
   if (result.rebuilding) return boot();
   if (result.error) {
     toast(result.error);
+    paintOpenFailed(result.error);
     return;
   }
   render(result, tickets);
@@ -2679,9 +2698,10 @@ async function menuAction(action) {
     const removed = await api("/api/boards/" + encodeURIComponent(current.id), "DELETE");
     if (removed.error) return toast(removed.error);
     boards = boards.filter(function (board) { return board.id !== current.id; });
-    current = boards[0];
+    current = boards[0] || null;
     paintChrome();
-    query();
+    if (current) query();
+    else paintNoBoards();
     toast("已删除「" + title + "」");
   }
 }
@@ -2702,7 +2722,7 @@ document.addEventListener("keydown", function (event) {
   closePanels();
 });
 
-$("#add").onclick = function () { openDrawer(null); };
+$("#add").onclick = function () { if (!current) return openWizard("templates"); openDrawer(null); };
 document.addEventListener("pointerdown", function (event) {
   if (event.target.closest(".apop, .afilter, .hmenu, .gfilter, [data-cell], [data-pop]")) return;
   closeFilterPopovers();

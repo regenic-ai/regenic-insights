@@ -426,7 +426,7 @@ test("lists are converted after a rebuild too, and a damaged boards file is kept
   boards.databaseReady();
   assert.deepEqual([boards.get("own").components[0].table, boards.get("own").components[0].columns], ["conversations", ["channel", "attr:crm:status"]]);
   writeFileSync(path, "{ broken");
-  assert.deepEqual(openBoards(path, store.database).list().map((item) => item.id), ["automation", "conversations"]);
+  assert.deepEqual(openBoards(path, store.database).list().map((item) => item.id), []);
   assert.equal(readdirSync(root).some((name) => name.startsWith("old.json.damaged-")), true);
 }));
 
@@ -467,7 +467,8 @@ test("the server answers the new routes, keeps the older ones and says when it i
     const query = await ask("POST", "/api/query", { dataset_id: "work_runs", measures: ["run_count"], timezone: "UTC" });
     assert.equal(query.body.rows[0].run_count, 5);
     assert.equal((await ask("POST", "/api/query/drilldown", { dataset_id: "work_runs", measures: ["failed_count"], drilldown: {} })).body.items[0].record_id, "r2");
-    assert.equal((await ask("POST", "/api/query", { board_id: "automation" })).body.components.length, 10);
+    const installed = await ask("POST", "/api/templates/automation/install", {});
+    assert.equal((await ask("POST", "/api/query", { board_id: installed.body.id })).body.components.length, 10);
     const view = (await ask("POST", "/api/views", { dataset_id: "work_runs", name: "表", columns: ["status"] })).body;
     assert.equal((await ask("PUT", `/api/views/${view.id}`, { ...view, revision: undefined, name: "新" }, { "if-match": '"1"' })).body.revision, 2);
     const stale = await ask("PUT", `/api/views/${view.id}`, { ...view, name: "旧" });
