@@ -149,6 +149,38 @@ function renameOptions(renamed) {
     });
   });
 }
+/** Added fields can be deleted. Regenic fields and a custom table's first field cannot. */
+function canRemoveField(table, field) {
+  return Boolean(table && field) && !field.system && table.fields[0].id !== field.id;
+}
+/** Drop a deleted field from the view on screen, so the next query does not ask for it. */
+function dropFieldFromView(view, id) {
+  if (!view) return;
+  view.columns = (view.columns || []).filter(function (item) { return item !== id; });
+  view.sorts = (view.sorts || []).filter(function (sort) { return sort.field_id !== id; });
+  view.group_by = (view.group_by || []).filter(function (item) { return item !== id; });
+  const strip = function (group) {
+    if (!group || !group.items) return;
+    group.items = group.items.filter(function (item) {
+      if (item.items) { strip(item); return item.items.length > 0; }
+      return item.field_id !== id;
+    });
+  };
+  strip(view.filters);
+}
+function removeAddedField(field) {
+  const table = tableOf(openTable);
+  if (!canRemoveField(table, field)) return;
+  confirmRemove(field.name, table.id + "/usage/" + encodeURIComponent(field.id), async function () {
+    const removed = await api("/api/tables/" + table.id + "/fields/" + encodeURIComponent(field.id), "DELETE", {});
+    if (removed.error) { toast(removed.error); return; }
+    fieldDraft = null;
+    $("#t-field").hidden = true;
+    if (typeof shownView === "function" && inData()) dropFieldFromView(shownView(), field.id);
+    await refreshTables();
+    toastUndo("已删除「" + field.name + "」", removed.undo);
+  });
+}
 /** Tells what was done and offers to take it back. */
 function toastUndo(text, token) {
   toast(text, TEXT.undoWord, async function () {
@@ -394,17 +426,7 @@ function bindField(table, draft) {
     });
   }
   bindFormat("tf", function () { return draft.format; }, function (format) { if (format) draft.format = format; else delete draft.format; again(); });
-  if ($("#tf-remove")) $("#tf-remove").onclick = function () {
-    const name = fieldOf(table.id, draft.id).name;
-    confirmRemove(name, table.id + "/usage/" + encodeURIComponent(draft.id), async function () {
-      const removed = await api("/api/tables/" + table.id + "/fields/" + encodeURIComponent(draft.id), "DELETE", {});
-      if (removed.error) { toast(removed.error); return; }
-      fieldDraft = null;
-      $("#t-field").hidden = true;
-      await refreshTables();
-      toastUndo("已删除「" + name + "」", removed.undo);
-    });
-  };
+  if ($("#tf-remove")) $("#tf-remove").onclick = function () { removeAddedField(fieldOf(table.id, draft.id)); };
   const save = async function () {
     const saved = await api(zoned("/api/tables/" + table.id + "/fields" + (draft.id ? "/" + encodeURIComponent(draft.id) : "")), draft.id ? "PUT" : "POST", draft);
     if (saved.error) { $("#tf-error").textContent = saved.error; return; }

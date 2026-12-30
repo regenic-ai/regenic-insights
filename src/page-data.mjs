@@ -534,10 +534,13 @@ function columnMenu(button, field) {
   const own = fieldOf(openTable, field.id);
   const chart = field.groupable && !field.helper && field.role !== "identifier" && field.role !== "measure";
   const free = field.filterable;
+  const hide = view.columns.length > 1;
+  const remove = canRemoveField(tableOf(openTable), own);
   pop.innerHTML = (chart ? menuItem("chart", ICON.bar, say("chartBy", { name: field.name }), "main") + "<hr>" : field.role === "measure" && field.aggregatable ? menuItem("chart", ICON.bar, say("chartOf", { name: field.name }), "main") + "<hr>" : "") +
     (free ? menuItem("filter", ICON.filter, TEXT.filterThis) : "") + (groupable(field) ? menuItem("group", ICON.group, TEXT.groupThis) : "") +
     (free ? menuItem("asc", ICON.up, TEXT.ascending) + menuItem("desc", ICON.down, TEXT.descending) : "") +
-    (own && !own.system ? menuItem("edit", ICON.edit, TEXT.editColumn) : "") + (view.columns.length > 1 ? "<hr>" + menuItem("hide", ICON.close, TEXT.hideColumn) : "");
+    (own && !own.system ? menuItem("edit", ICON.edit, TEXT.editColumn) : "") + (hide || remove ? "<hr>" : "") +
+    (hide ? menuItem("hide", ICON.close, TEXT.hideColumn) : "") + (remove ? menuItem("remove", ICON.trash, TEXT.deleteColumn, "danger") : "");
   const order = function (direction) { return function () { view.sorts = [{ field_id: field.id, direction: direction }]; dataChanged(); }; };
   bindMenu(pop, {
     chart: function () { chartFromData(field.id); },
@@ -545,7 +548,8 @@ function columnMenu(button, field) {
     group: function () { view.group_by = [field.id]; dataChanged(); },
     asc: order("asc"), desc: order("desc"),
     edit: function () { editField(own); },
-    hide: function () { view.columns = view.columns.filter(function (id) { return id !== field.id; }); dataChanged(); }
+    hide: function () { view.columns = view.columns.filter(function (id) { return id !== field.id; }); dataChanged(); },
+    remove: function () { removeAddedField(own); }
   });
 }
 
