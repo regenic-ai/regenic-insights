@@ -1,22 +1,22 @@
 import { LIST_ITEM_STATUSES, LIST_RUN_FIELDS, LIST_RUN_STATUSES, LIST_TABLE } from "./catalog.mjs";
-import { BOARD_FILTERS, fieldType, isUnnamed, matches } from "./compute.mjs";
+import { componentQueryRequest } from "./component-query.mjs";
+import { BOARD_FILTERS, fieldType, isUnnamed } from "./compute.mjs";
+import { openRecords } from "./dataset-query.mjs";
 import { CellError, isBlank, LinkValue, order, SelectValue, toText } from "./formula.mjs";
-import { testFilters } from "./filters.mjs";
-import { addDays, BoardError, isoDate, pageStart, relativeDays, utcFromZoned } from "./shared.mjs";
+import { allow } from "./permissions.mjs";
+import { selectionsFor } from "./selections.mjs";
+import { BoardError, pageStart } from "./shared.mjs";
+import { toDetail } from "./table-query.mjs";
 
 const LIST_PAGE = 20;
 const ATTRIBUTE_KEY = /^[a-z][a-z0-9_]{0,31}$/;
 const DATE_VALUE = /^\d{4}-\d{2}-\d{2}$/;
 const DATETIME_VALUE = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d+)?Z$/;
-const NUMBER_VALUE = /^-?(?:0|[1-9]\d*)(?:\.\d+)?$/;
-const OPERATORS = {
-  is: "==", isNot: "!=", contains: "contains", doesNotContain: "not_contains",
-  isEmpty: "empty", isNotEmpty: "non_empty", isGreater: ">", isGreaterEqual: ">=", isLess: "<", isLessEqual: "<=",
-};
-
 /** Conversation preset: the columns the old orchestration list showed, now as table fields. */
 export const CONVERSATION_LIST_COLUMNS = ["channel", "item_status", "latest_run_status", "latest_run_at", ...LIST_RUN_FIELDS, "last_activity_at", "latest_run_result"];
 const BASE_TO_FIELD = { source: "channel", item_status: "item_status", run: "latest_run_status", last_activity: "last_activity_at", result: "latest_run_result" };
+/** Drawn as badges next to the name, not as ordinary cells. */
+const STATE_COLUMNS = ["channel", "item_status", "latest_run_status", "latest_run_at", "last_activity_at", "latest_run_result"];
 const SORT_TO_FIELD = { last_activity: "last_activity_at", last_run: "latest_run_at", title: "display_name", source: "channel", item_status: "item_status" };
 
 export function isRecordList(component) {
@@ -107,11 +107,6 @@ function codeOf(value) {
   return value;
 }
 
-function textOf(engine, value) {
-  if (value instanceof CellError) return "";
-  return toText(value, engine.timezone);
-}
-
 function attributesOf(raw) {
   if (!raw) return {};
   if (raw.attributes && typeof raw.attributes === "object") return raw.attributes;
@@ -123,348 +118,210 @@ function attributesOf(raw) {
   }
 }
 
-function declaredFields(database, source) {
-  if (!database || !source) return [];
-  const row = database.prepare(`SELECT fields_json FROM source_names WHERE source = ?`).get(source);
-  try {
-    const parsed = JSON.parse(row?.fields_json ?? "[]");
-    return Array.isArray(parsed) ? parsed : [];
-  } catch {
-    return [];
-  }
+/** Old statuses say "none" for a conversation nobody has worked on. In the fields that is simply blank. */
+function statusFilter(fieldId, statuses) {
+  const named = statuses.filter((status) => status !== "none");
+  return { logic: "or", items: [...(named.length ? [{ field_id: fieldId, operator: "in", value: named }] : []), ...(statuses.includes("none") ? [{ field_id: fieldId, operator: "is_empty" }] : [])] };
 }
 
-function attributeMatches(raw, filter, timezone, now) {
-  const text = raw == null ? "" : String(raw);
-  const blank = text.trim() === "";
-  if (typeof filter.empty === "boolean") return filter.empty ? blank : !blank;
-  if (filter.within) {
-    const [start, end] = relativeDays(filter.within, timezone, now);
-    if (DATE_VALUE.test(text)) return text >= isoDate(start) && text < isoDate(end);
-    if (DATETIME_VALUE.test(text)) {
-      const from = utcFromZoned(start.year, start.month, start.day, timezone).slice(0, 19);
-      const to = utcFromZoned(end.year, end.month, end.day, timezone).slice(0, 19);
-      return text.slice(0, 19) >= from && text.slice(0, 19) < to;
-    }
-    return false;
-  }
-  if (filter.any_of) return filter.any_of.includes(text);
-  if (filter.contains) return text.toLowerCase().includes(String(filter.contains).toLowerCase());
-  if (filter.from || filter.to) {
-    const sample = filter.from || filter.to;
-    const dated = DATE_VALUE.test(sample);
-    if (dated ? !DATE_VALUE.test(text) : !DATETIME_VALUE.test(text)) return false;
-    const compared = dated ? text : text.slice(0, 19);
-    if (filter.from && compared < (dated ? filter.from : filter.from.slice(0, 19))) return false;
-    if (filter.to && compared > (dated ? filter.to : filter.to.slice(0, 19))) return false;
-    return true;
-  }
-  if (filter.min != null || filter.max != null) {
-    if (!NUMBER_VALUE.test(text)) return false;
-    const number = Number(text);
-    if (filter.min != null && number < Number(filter.min)) return false;
-    if (filter.max != null && number > Number(filter.max)) return false;
-  }
-  return true;
+/** One saved condition on a connector field. Undescribed fields hold text, so the condition says what to read it as. */
+function attributeConditions(table, id, filter) {
+  if (!table.byId.has(id)) return filter.empty === true ? [] : [{ field_id: table.primary.id, operator: "in", value: [] }];
+  const condition = (operator, value, as) => ({ field_id: id, operator, ...(value === undefined ? {} : { value }), ...(as ? { as } : {}) });
+  if (typeof filter.empty === "boolean") return [condition(filter.empty ? "is_empty" : "is_not_empty")];
+  if (filter.within) return [condition("equals", { relative: filter.within }, "datetime")];
+  if (filter.any_of) return [condition("in", filter.any_of)];
+  if (filter.contains) return [condition("contains", String(filter.contains))];
+  // Seconds are the finest thing a picker shows, so "until 10:00:05" includes that whole second.
+  const until = (value) => (DATETIME_VALUE.test(value) ? `${value.slice(0, 19)}.999Z` : value);
+  return [
+    ...(filter.from ? [condition("gte", filter.from, "datetime")] : []),
+    ...(filter.to ? [condition("lte", until(filter.to), "datetime")] : []),
+    ...(filter.min != null ? [condition("gte", Number(filter.min), "number")] : []),
+    ...(filter.max != null ? [condition("lte", Number(filter.max), "number")] : []),
+  ];
 }
 
-function expandEnumChoices(database, source, filters) {
-  if (!database || !filters) return filters;
-  const fields = declaredFields(database, source);
-  const expanded = {};
-  for (const [key, filter] of Object.entries(filters)) {
-    const declared = fields.find((field) => field?.key === key && field.type === "enum" && Array.isArray(field.options));
-    if (!filter.any_of || !declared) {
-      expanded[key] = filter;
-      continue;
-    }
-    const values = new Set(filter.any_of);
-    for (const option of declared.options) {
-      if (!option || typeof option.value !== "string" || typeof option.label !== "string" || !option.label) continue;
-      if (values.has(option.value)) values.add(option.label);
-      if (values.has(option.label)) values.add(option.value);
-    }
-    expanded[key] = { any_of: [...values] };
-  }
-  return expanded;
+/** What people type into the column headers. It lasts as long as the page does. */
+function headerFilters(table, raw) {
+  if (!raw || typeof raw !== "object" || Array.isArray(raw)) return [];
+  const text = (value) => (typeof value === "string" ? value.trim().slice(0, 100) : "");
+  const list = table.id === LIST_TABLE;
+  return [
+    ...(text(raw.title) ? [{ field_id: list ? "display_name" : table.primary.id, operator: "contains", value: text(raw.title) }] : []),
+    ...(text(raw.source) && table.byId.has("channel") ? [{ field_id: "channel", operator: "equals", value: text(raw.source) }] : []),
+    ...(list && LIST_ITEM_STATUSES.includes(raw.item_status) ? [statusFilter("item_status", [raw.item_status])] : []),
+    ...(list && LIST_RUN_STATUSES.includes(raw.run_status) ? [statusFilter("latest_run_status", [raw.run_status])] : []),
+    ...(list && DATE_VALUE.test(text(raw.activity_on)) ? [{ field_id: "last_activity_at", operator: "equals", value: text(raw.activity_on) }] : []),
+  ];
 }
 
-function conversationPreset(component) {
-  return component.table === LIST_TABLE && (component.item_statuses || component.run_statuses || component.unreplied_only || component.source || component.attribute_filters || component.time_field === "" || component.time_field === "last_activity_at" || !component.time_field);
-}
-
-function selectRows(engine, component, filter, range, database) {
-  const table = engine.table(component.table);
-  const timeField = component.time_field ?? (conversationPreset(component) ? "" : table.time ?? "");
-  if (timeField) engine.field(table.id, timeField);
-  let rows = engine.rows(table.id, timeField && timeField === table.time ? range : undefined);
-  if (timeField && timeField !== table.time) {
-    const from = Date.parse(range.from);
-    const to = Date.parse(range.to);
-    rows = rows.filter((row) => {
-      const value = engine.value(table.id, row, timeField);
-      return value instanceof Date && value.getTime() >= from && value.getTime() < to;
-    });
-  }
-  for (const [name, column] of BOARD_FILTERS) {
-    if (!filter[name]) continue;
-    if (table.scope.includes(column)) rows = rows.filter((row) => row.raw[column] === filter[name]);
-  }
-  if (table.id === LIST_TABLE) {
-    for (const row of rows) row.state = orchestration(database, row, filter.recipe_id);
-    if (filter.recipe_id) rows = rows.filter((row) => row.state.latest_item_id);
-  }
-  if (component.source) rows = rows.filter((row) => row.raw.source === component.source);
-  if (component.unreplied_only) rows = rows.filter((row) => row.raw.is_unreplied === 1);
-  if (component.item_statuses?.length) {
-    rows = rows.filter((row) => component.item_statuses.includes(row.state?.item_status || "none"));
-  }
-  if (component.run_statuses?.length) {
-    rows = rows.filter((row) => component.run_statuses.includes(row.state?.latest_run_status || "none"));
-  }
+/** Everything a list narrows by, as one group of conditions. */
+function listConditions(table, component, filter, raw) {
   const source = component.source || filter.channel || "";
-  if (table.id === LIST_TABLE && source && component.attribute_filters) {
-    const filters = expandEnumChoices(database, source, component.attribute_filters);
-    rows = rows.filter((row) => Object.entries(filters).every(([key, item]) => ATTRIBUTE_KEY.test(key) && attributeMatches(attributesOf(row.raw)[key], item, range.timezone, engine.now ?? new Date())));
-  }
-  for (const condition of component.filter?.conditions ?? []) {
-    engine.field(table.id, condition.field_id);
-  }
-  if (component.filter?.conditions?.length) {
-    const any = component.filter.conjunction === "or";
-    const test = (row) => (condition) => matches(engine.value(table.id, row, condition.field_id), OPERATORS[condition.operator] ?? condition.operator, condition.value, engine.timezone);
-    rows = rows.filter((row) => (any ? component.filter.conditions.some(test(row)) : component.filter.conditions.every(test(row))));
-  }
-  if (component.filters) rows = rows.filter(testFilters(engine, table.id, component.filters));
-  // A conversation list answers the recipe through its latest item; other tables say when a board filter does not reach them.
-  const notes = BOARD_FILTERS.filter(([name, column]) => filter[name] && !table.scope.includes(column) && !(table.id === LIST_TABLE && name === "recipe_id"))
-    .map(([, , label]) => `${label}筛选不作用在这个组件上`);
-  return { table, rows, notes };
+  const own = componentQueryRequest(component)?.filters;
+  return { logic: "and", items: [
+    ...(filter.channel && table.scope.includes("source") ? [{ field_id: "channel", operator: "equals", value: filter.channel }] : []),
+    // A conversation answers the recipe through its latest work item, which the field looks up inside that recipe.
+    ...(filter.recipe_id && table.scope.includes("recipe_id") ? [{ field_id: "recipe_id", operator: "equals", value: filter.recipe_id }]
+      : filter.recipe_id && table.id === LIST_TABLE && table.byId.has("latest_item_id") ? [{ field_id: "latest_item_id", operator: "is_not_empty" }] : []),
+    ...(component.source ? [{ field_id: "channel", operator: "equals", value: component.source }] : []),
+    ...(component.unreplied_only ? [{ field_id: "is_unreplied", operator: "equals", value: true }] : []),
+    ...(component.item_statuses?.length ? [statusFilter("item_status", component.item_statuses)] : []),
+    ...(component.run_statuses?.length ? [statusFilter("latest_run_status", component.run_statuses)] : []),
+    ...(table.id === LIST_TABLE && source ? Object.entries(component.attribute_filters ?? {}).filter(([key]) => ATTRIBUTE_KEY.test(key)).flatMap(([key, item]) => attributeConditions(table, `attr:${source}:${key}`, item)) : []),
+    ...(own ? [own] : []),
+    ...headerFilters(table, raw),
+  ] };
 }
 
-function sortValue(engine, tableId, row, sort, database, source) {
-  if (!sort || sort === "display_name" || sort === "title") return textOf(engine, engine.value(tableId, row, tableId === LIST_TABLE ? "display_name" : engine.table(tableId).primary.id)).toLowerCase();
-  // A field id of the conversations table also starts with "attr:", followed by the channel.
-  if (sort.startsWith("attr:") && !engine.table(tableId).byId.has(sort)) return attributeSortValue(database, source, sort.slice(5), attributesOf(row.raw)[sort.slice(5)]);
-  if (sort.startsWith("field:")) sort = sort.slice(6);
-  if (row.state && Object.hasOwn(row.state, sort)) return row.state[sort];
-  const value = engine.value(tableId, row, sort);
-  if (value instanceof CellError || isBlank(value)) return null;
-  return value;
+/** The order of a list: its own column, or the view's, or the newest first. Equal rows fall back to the newest one. */
+function listSorts(table, component, filter) {
+  if (!component.sort && component.sorts?.length) return component.sorts;
+  const list = table.id === LIST_TABLE;
+  const source = component.source || filter.channel || "";
+  const wanted = component.sort ? (list ? SORT_TO_FIELD[component.sort] ?? component.sort : component.sort) : list ? "last_activity_at" : table.time || table.primary.id;
+  let id = wanted.startsWith("field:") ? wanted.slice(6) : wanted === "title" ? table.primary.id : wanted;
+  // Older lists name a connector field by its key alone.
+  if (id.startsWith("attr:") && !table.byId.has(id)) id = `attr:${source}:${id.slice(5)}`;
+  const newest = ["last_activity_at", "latest_run_at", "created_at", "occurred_at", "first_inbound_at"].includes(id) || wanted.startsWith("field:");
+  const direction = component.sort_dir ?? (newest ? "desc" : "asc");
+  const field = table.byId.get(id);
+  const tie = list ? "last_activity_at" : table.time;
+  return [
+    ...(field ? [{ field_id: id, direction, ...(id === "item_status" ? { ranks: LIST_ITEM_STATUSES } : id.startsWith("attr:") && field.type === "select" ? { ranks: field.options } : {}), ...(id === table.primary.id ? { folded: true } : {}) }] : []),
+    ...(tie && tie !== id ? [{ field_id: tie, direction: "desc" }] : []),
+  ];
 }
 
-function attributeSortValue(database, source, key, raw) {
-  if (raw == null || String(raw).trim() === "") return null;
-  const text = String(raw);
-  const field = declaredFields(database, source).find((item) => item?.key === key) ?? {};
-  if (field.type === "number") return NUMBER_VALUE.test(text) ? Number(text) : null;
-  if (field.type === "date") return DATE_VALUE.test(text) ? text : null;
-  if (field.type === "datetime") return DATETIME_VALUE.test(text) ? text.slice(0, 19) : null;
-  if (field.type === "enum" && Array.isArray(field.options)) {
-    const at = field.options.findIndex((option) => option?.value === text || option?.label === text);
-    return at < 0 ? field.options.length : at;
-  }
-  return text;
-}
-
-function compareRows(engine, tableId, sort, direction, left, right, database, source) {
-  const sign = direction === "asc" ? 1 : -1;
-  const a = sortValue(engine, tableId, left, sort, database, source);
-  const b = sortValue(engine, tableId, right, sort, database, source);
-  if (sort === "item_status") {
-    const rank = (value) => {
-      const code = value instanceof SelectValue ? value.code : value || "none";
-      const at = LIST_ITEM_STATUSES.indexOf(code);
-      return at < 0 ? LIST_ITEM_STATUSES.length : at;
-    };
-    const delta = rank(a) - rank(b);
-    if (delta) return sign * delta;
-  } else if (a == null || b == null) {
-    if (a == null && b == null) {
-      // fall through to the time tie-break
-    } else return a == null ? 1 : -1;
-  } else {
-    const delta = order(a, b, engine.timezone);
-    if (delta) return sign * delta;
-  }
-  const timeField = engine.table(tableId).time;
-  const leftTime = timeField ? engine.value(tableId, left, tableId === LIST_TABLE ? "last_activity_at" : timeField) : null;
-  const rightTime = timeField ? engine.value(tableId, right, tableId === LIST_TABLE ? "last_activity_at" : timeField) : null;
-  return (order(rightTime, leftTime, engine.timezone) ?? 0) || String(left.id).localeCompare(String(right.id));
-}
-
-/** Sorts by several fields in turn. Rows without a value come last in either direction, and equal rows keep a fixed order. */
+/**
+ * Sorts by several fields in turn. Rows without a value come last in either direction, and equal rows keep a fixed order.
+ * `ranks` sorts choices by their place in a list instead of by name; "none" in it is the place of a blank.
+ */
 export function sortRecords(engine, tableId, rows, sorts) {
-  const read = (row, id) => {
+  const read = (row, { field_id: id, ranks, folded }) => {
     const value = engine.value(tableId, row, id);
-    return value instanceof CellError || isBlank(value) ? null : value;
+    const blank = value instanceof CellError || isBlank(value);
+    if (ranks) {
+      const at = ranks.indexOf(blank ? "none" : codeOf(value));
+      return at >= 0 ? at : blank ? null : ranks.length;
+    }
+    return blank ? null : folded ? toText(value, engine.timezone).toLowerCase() : value;
   };
-  return [...rows].sort((left, right) => {
-    for (const { field_id: id, direction } of sorts) {
-      const a = read(left, id);
-      const b = read(right, id);
+  const keyed = rows.map((row) => ({ row, values: sorts.map((sort) => read(row, sort)) }));
+  keyed.sort((left, right) => {
+    for (const [at, { direction }] of sorts.entries()) {
+      const [a, b] = [left.values[at], right.values[at]];
       if (a == null && b == null) continue;
       if (a == null || b == null) return a == null ? 1 : -1;
       const delta = order(a, b, engine.timezone) ?? 0;
       if (delta) return direction === "asc" ? delta : -delta;
     }
-    return String(left.id).localeCompare(String(right.id));
+    return String(left.row.id).localeCompare(String(right.row.id));
   });
+  return keyed.map((item) => item.row);
 }
 
-function defaultSort(component, table) {
-  if (component.sort) return table.id === LIST_TABLE ? SORT_TO_FIELD[component.sort] ?? component.sort : component.sort;
-  if (table.id === LIST_TABLE) return "last_activity_at";
-  return table.time || table.primary.id;
+/** Opens a list the way it is drawn: same records, same order. The page and the export both read from here. */
+export function openList(component, context, raw = {}) {
+  const { filter, range, access } = context;
+  const view = component.table ? component : migratedView(component, filter);
+  let engine = context.engineAt(range);
+  let table = engine.table(view.table);
+  const timeField = view.time_field ?? (table.id === LIST_TABLE ? "" : table.time ?? "");
+  const picked = selectionsFor(engine, filter, { id: component.id, dataset_id: table.id, time_field: timeField }, range);
+  if (picked.range !== range) {
+    engine = context.engineAt(picked.range);
+    table = engine.table(view.table);
+  }
+  const { rows } = openRecords(engine, {
+    dataset_id: table.id,
+    filters: listConditions(table, view, filter, raw),
+    ...(timeField ? { time: { field: timeField, from: picked.range.from, to: picked.range.to } } : {}),
+    permission_context: access.kind,
+  }, { sorts: listSorts(table, view, filter), tests: picked.tests, access });
+  const columns = view.columns?.length ? view.columns : table.id === LIST_TABLE ? CONVERSATION_LIST_COLUMNS : [table.primary.id, table.time].filter(Boolean);
+  const answered = (name) => name === "recipe_id" && table.id === LIST_TABLE && table.byId.has("latest_item_id");
+  const notes = [
+    ...BOARD_FILTERS.filter(([name, column]) => filter[name] && !table.scope.includes(column) && !answered(name)).map(([, , label]) => `${label}筛选不作用在这个组件上`),
+    ...picked.ignored.map((name) => `「${name}」的筛选不作用在这个组件上`),
+  ];
+  return { engine, table, view, rows, columns, note: notes.join(" ") };
 }
 
-function defaultDir(component, sort) {
-  if (component.sort_dir === "asc" || component.sort_dir === "desc") return component.sort_dir;
-  const field = sort?.startsWith("field:") ? sort.slice(6) : sort;
-  return field === "last_activity_at" || field === "latest_run_at" || field === "created_at" || field === "occurred_at" || field === "first_inbound_at" || sort?.startsWith("field:") ? "desc" : "asc";
-}
-
-function applyViewFilters(engine, table, rows, filters, range) {
-  if (!filters) return rows;
-  const text = (value) => (typeof value === "string" ? value.trim().slice(0, 100) : "");
-  const title = text(filters.title);
-  const source = text(filters.source);
-  const item = LIST_ITEM_STATUSES.includes(filters.item_status) ? filters.item_status : "";
-  const run = LIST_RUN_STATUSES.includes(filters.run_status) ? filters.run_status : "";
-  const activity = /^\d{4}-\d{2}-\d{2}$/.test(text(filters.activity_on)) ? text(filters.activity_on) : "";
-  return rows.filter((row) => {
-    if (title) {
-      const label = textOf(engine, engine.value(table.id, row, table.id === LIST_TABLE ? "display_name" : table.primary.id)).toLowerCase();
-      if (!label.includes(title.toLowerCase())) return false;
-    }
-    if (source && (row.raw.source ?? "") !== source) return false;
-    if (item && (row.state?.item_status || "none") !== item) return false;
-    if (run && (row.state?.latest_run_status || "none") !== run) return false;
-    if (activity) {
-      const value = engine.value(table.id, row, "last_activity_at");
-      if (!(value instanceof Date)) return false;
-      const [year, month, day] = activity.split("-").map(Number);
-      const next = addDays(year, month, day, 1);
-      const from = Date.parse(utcFromZoned(year, month, day, range.timezone));
-      const to = Date.parse(utcFromZoned(next.year, next.month, next.day, range.timezone));
-      if (value.getTime() < from || value.getTime() >= to) return false;
-    }
-    return true;
-  });
-}
-
-function laterStamp(left, right) {
-  return String(left ?? "") > String(right ?? "");
-}
-
-/** Latest work item, then that item's latest run. Recipe narrows the item; the board's dates do not. */
-function orchestration(database, row, recipeId) {
-  if (!database) return { latest_item_id: null, item_status: null, latest_run_id: null, latest_run_status: null, latest_run_at: null, latest_run_result: null };
-  const item = database.prepare(`
-    SELECT id, status FROM work_items
-    WHERE thread_id = ? ${recipeId ? "AND recipe_id = ?" : ""}
-    ORDER BY updated_at DESC, rowid LIMIT 1
-  `).get(...(recipeId ? [row.id, recipeId] : [row.id]));
-  const run = item ? database.prepare(`
-    SELECT id, status, created_at, result_summary FROM work_runs
-    WHERE work_item_id = ?
-    ORDER BY created_at DESC, rowid LIMIT 1
-  `).get(item.id) : null;
-  return {
-    latest_item_id: item?.id ?? null,
-    item_status: item?.status ?? null,
-    latest_run_id: run?.id ?? null,
-    latest_run_status: run?.status ?? null,
-    latest_run_at: run?.created_at ?? null,
-    latest_run_result: run?.result_summary ?? null,
-  };
-}
+const conversationText = (engine, row, id) => {
+  const value = engine.table(LIST_TABLE).byId.has(id) ? engine.value(LIST_TABLE, row, id) : null;
+  return value instanceof CellError || isBlank(value) ? null : codeOf(value);
+};
 
 function conversationRow(engine, row) {
-  const state = row.state ?? { latest_item_id: null, item_status: null, latest_run_id: null, latest_run_status: null, latest_run_at: null, latest_run_result: null };
-  const activity = engine.value(LIST_TABLE, row, "last_activity_at");
+  const read = (id) => conversationText(engine, row, id);
   return {
     key: row.id,
     target: "thread",
     record_id: row.id,
-    label: textOf(engine, engine.value(LIST_TABLE, row, "display_name")) || row.id,
+    label: read("display_name") || row.id,
     source: row.raw.source ?? "",
-    last_activity_at: activity instanceof Date ? activity.toISOString() : row.raw.last_activity_at ?? null,
+    last_activity_at: read("last_activity_at"),
     unreplied: row.raw.is_unreplied === 1,
-    item_status: state.item_status,
-    run_id: state.latest_run_id,
-    run_status: state.latest_run_status,
-    run_at: state.latest_run_at,
+    item_status: read("item_status"),
+    run_id: read("latest_run_id"),
+    run_status: read("latest_run_status"),
+    run_at: read("latest_run_at"),
     attributes: attributesOf(row.raw),
-    result_summary: state.latest_run_result,
+    result_summary: read("latest_run_result"),
   };
 }
 
-function genericRow(engine, table, row, columns) {
-  const primary = table.primary.id;
-  const label = textOf(engine, engine.value(table.id, row, primary)) || row.id;
-  const thread = row.raw.thread_id ?? (table.id === "conversations" ? row.id : null);
-  const own = { work_runs: ["run", row.id], conversations: ["thread", row.id], messages: ["message", row.id] }[table.id];
-  const [target, recordId] = own ?? (thread ? ["thread", thread] : ["", ""]);
-  return {
-    key: row.id,
-    target,
-    record_id: recordId,
-    ...(thread ? { thread_id: thread } : {}),
-    label,
-    cells: Object.fromEntries(columns.map((id) => [id, listCell(engine, table, row, id)])),
-  };
+function genericRow(engine, table, row) {
+  const { target, record_id, thread_id, label } = toDetail(engine, table, row, { rollup: "COUNT" });
+  const named = engine.text(engine.value(table.id, row, table.primary.id));
+  return { key: row.id, target, record_id, ...(thread_id ? { thread_id } : {}), label: named || label };
 }
 
-/** Pages records of one table. Conversation lists keep the old row shape so the same card can draw them. */
-export function queryRecordList(engine, component, filter, range, offset, filters, database) {
-  const view = component.table ? component : migratedView(component, filter);
-  const { table, rows: selected, notes } = selectRows(engine, view, filter, range, database);
-  const rows = applyViewFilters(engine, table, selected, filters, range);
-  const sort = defaultSort(view, table);
-  const direction = defaultDir(view, sort);
-  const source = view.source || filter.channel || "";
-  const ordered = !component.sort && view.sorts?.length
-    ? sortRecords(engine, table.id, rows, view.sorts)
-    : [...rows].sort((left, right) => compareRows(engine, table.id, sort, direction, left, right, database, source));
-  const size = view.page_size || LIST_PAGE;
-  const start = pageStart(offset, ordered.length, size);
-  const page = ordered.slice(start, start + size);
-  const columns = view.columns?.length ? view.columns : table.id === LIST_TABLE ? CONVERSATION_LIST_COLUMNS : [table.primary.id, table.time].filter(Boolean);
-  const drawn = page.map((row) => {
-    const base = table.id === LIST_TABLE ? conversationRow(engine, row) : genericRow(engine, table, row, columns);
-    const cells = Object.fromEntries(columns.filter((id) => table.byId.has(id)).map((id) => [id, row.state && Object.hasOwn(row.state, id) ? stateCell(row.state[id]) : listCell(engine, table, row, id)]));
-    return { ...base, cells };
-  });
-  return {
-    presentation: "list",
-    style: ordered.length === 0 ? "zero" : "value",
-    total: ordered.length,
-    offset: start,
-    limit: size,
-    ...(notes.length ? { note: notes.join(" ") } : {}),
-    table: table.id,
-    columns: columns.filter((id) => table.byId.has(id)).map((id) => {
-      const field = table.byId.get(id);
-      return { id, name: field.name, ...(field.type === "number" ? { numeric: true } : {}), ...(field.format ? { format: field.format } : {}) };
-    }),
-    rows: drawn,
-    ...(table.id === LIST_TABLE ? { fields: attributeFields(database, view.source || filter.channel || ""), table_fields: columns.filter((id) => !id.startsWith("attr:")).filter((id) => LIST_RUN_FIELDS.includes(id) || !["channel", "item_status", "latest_run_status", "latest_run_at", "last_activity_at", "latest_run_result"].includes(id)).map((id) => {
+/** Pages the records of one table. Conversation lists carry the orchestration state next to their cells, for the badges. */
+export function queryRecordList(component, context, { offset = 0, filters } = {}) {
+  allow(context.access, "view");
+  try {
+    const { engine, table, view, rows, columns, note } = openList(component, context, filters);
+    const list = table.id === LIST_TABLE;
+    const size = view.page_size || LIST_PAGE;
+    const start = pageStart(offset, rows.length, size);
+    const shown = columns.filter((id) => table.byId.has(id));
+    const headOf = (id) => {
       const field = table.byId.get(id);
       const lost = engine.removed?.[`${table.id}/${id}`];
-      return field ? { id, name: field.name, ...(fieldType(engine.schema, table.id, id) === "number" ? { numeric: true } : {}), ...(field.format ? { format: field.format } : {}) } : { id, name: lost ? `${lost}（已删除）` : "字段已不存在" };
-    }) } : {}),
-  };
+      if (!field) return { id, name: lost ? `${lost}（已删除）` : "字段已不存在" };
+      return { id, name: field.name, ...(fieldType(engine.schema, table.id, id) === "number" ? { numeric: true } : {}), ...(field.format ? { format: field.format } : {}) };
+    };
+    return {
+      presentation: "list",
+      style: rows.length === 0 ? "zero" : "value",
+      total: rows.length,
+      offset: start,
+      limit: size,
+      ...(note ? { note } : {}),
+      table: table.id,
+      columns: shown.map(headOf),
+      rows: rows.slice(start, start + size).map((row) => ({
+        ...(list ? conversationRow(engine, row) : genericRow(engine, table, row)),
+        cells: Object.fromEntries(shown.map((id) => [id, listCell(engine, table, row, id)])),
+      })),
+      ...(list ? {
+        fields: attributeFields(context.database, view.source || context.filter.channel || ""),
+        table_fields: columns.filter((id) => !id.startsWith("attr:") && !STATE_COLUMNS.includes(id)).map(headOf),
+      } : {}),
+    };
+  } catch (error) {
+    // One field that asks for too much must not take the rest of the board down.
+    if (error instanceof BoardError && error.status !== 403) return { presentation: "list", style: "empty", error: error.message };
+    throw error;
+  }
 }
 
 function listCell(engine, table, row, id) {
   const cell = engine.cell(table.id, row, id);
   return isUnnamed(engine, table, row, id, cell) ? { ...cell, unnamed: true } : cell;
-}
-
-function stateCell(value) {
-  if (value == null || value === "") return null;
-  return typeof value === "number" ? { number: value } : { text: String(value) };
 }
 
 function migratedView(component, filter) {

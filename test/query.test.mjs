@@ -461,7 +461,8 @@ test("ranges that need too many buckets are rejected, not truncated", () => {
       components: [{ id: "daily", title: "每日", dataset: "work_runs", measure: "run_count", presentation: "bar", grain: "day" }],
       layout: [{ component_id: "daily", x: 0, y: 0, w: 6, h: 4 }],
     };
-    assert.throws(() => queryBoard(store.database, board, now), BoardError);
+    // The rest of the board still opens, and the chart says what to change.
+    assert.match(component(queryBoard(store.database, board, now), "daily").error, /超过 400 个分组/);
     const monthly = { ...board, components: [{ ...board.components[0], grain: "month" }] };
     assert.equal(component(queryBoard(store.database, monthly, now), "daily").buckets.length, 24);
   } finally {

@@ -86,7 +86,7 @@ function builtIn(dataset, id, language) {
  * Turns a requested measure into what the table engine computes. Accepts a built-in id, `count`, or `<op>:<field>`.
  * Nothing a request sends is run as code or SQL.
  */
-export function resolveMeasure(engine, tableId, id, locale = "zh") {
+export function resolveMeasure(engine, tableId, id, locale = "zh", saved = false) {
   const names = OP_NAMES[languageOf(locale)];
   if (typeof id !== "string") throw unknown("指标不合法");
   if (id === "count") return { id, label: names.count, format: "integer", empty: "zero", spec: { count_all: true } };
@@ -101,7 +101,7 @@ export function resolveMeasure(engine, tableId, id, locale = "zh") {
   if (!Object.hasOwn(FIELD_OPS, op)) throw unknown(`没有「${id.slice(0, 60)}」这个指标`);
   const field = engine.field(tableId, id.slice(at + 1));
   const type = fieldType(engine.schema, tableId, field.id);
-  if (op !== "count_distinct" && !["number", "any"].includes(type)) throw unknown(`「${field.name}」不是数字，只能去重计数`);
+  if (!saved && op !== "count_distinct" && !["number", "any"].includes(type)) throw unknown(`「${field.name}」不是数字，只能去重计数`);
   return {
     id,
     label: `${field.name}（${names[op]}）`,

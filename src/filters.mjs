@@ -1,5 +1,6 @@
 import { ATTRIBUTE_WITHIN } from "./catalog.mjs";
 import { fieldType, matches } from "./compute.mjs";
+import { CellError, toDate, toText } from "./formula.mjs";
 import { BoardError, relativeDays, utcFromZoned } from "./shared.mjs";
 
 /** Operator names of a FilterGroup and the comparison each one shares with lookups and components. */
@@ -33,8 +34,12 @@ const MAX_CHOICES = 50;
 export const emptyFilters = () => ({ logic: "and", items: [] });
 const isGroup = (item) => Array.isArray(item?.items);
 
-/** Checks a FilterGroup against one dataset and returns only what should be stored. */
-export function cleanFilters(input, engine, tableId) {
+/**
+ * Checks a FilterGroup against one dataset and returns only what should be stored.
+ * `saved` conditions were accepted when their component was made. A field whose type changed since then finds nothing,
+ * which is no reason to refuse the whole chart, so only the field itself has to exist.
+ */
+export function cleanFilters(input, engine, tableId, { saved = false } = {}) {
   if (input == null) return emptyFilters();
   let count = 0;
   const visit = (group, depth) => {
@@ -43,6 +48,7 @@ export function cleanFilters(input, engine, tableId) {
     const items = group.items.map((item) => {
       if (isGroup(item)) return visit(item, depth + 1);
       count += 1;
+      if (saved) return engine.field(tableId, item.field_id) && item;
       if (count > MAX_CONDITIONS) throw invalid(`最多 ${MAX_CONDITIONS} 个筛选条件`);
       return cleanCondition(item, engine, tableId);
     }).filter((item) => !isGroup(item) || item.items.length);
@@ -109,11 +115,12 @@ export function testFilters(engine, tableId, group) {
 function testCondition(engine, tableId, condition) {
   const field = engine.field(tableId, condition.field_id);
   const { operator, value } = condition;
-  const compare = (comparison, wanted) => (row) => matches(engine.value(tableId, row, field.id), comparison, wanted, engine.timezone);
+  const read = (row) => readAs(engine.value(tableId, row, field.id), condition.as, engine.timezone);
+  const compare = (comparison, wanted) => (row) => matches(read(row), comparison, wanted, engine.timezone);
   if (value?.relative) {
     const [from, to] = relativeDays(value.relative, engine.timezone, engine.now).map((day) => Date.parse(utcFromZoned(day.year, day.month, day.day, engine.timezone)));
     return (row) => {
-      const at = engine.value(tableId, row, field.id);
+      const at = read(row);
       return at instanceof Date && at.getTime() >= from && at.getTime() < to;
     };
   }
@@ -126,6 +133,18 @@ function testCondition(engine, tableId, condition) {
     return (row) => least(row) && most(row);
   }
   return compare(COMPARISONS[operator], value);
+}
+
+/** Connector fields nobody described arrive as text. A condition can say what to read them as; text that does not fit matches nothing. */
+function readAs(value, kind, timezone) {
+  if (!kind) return value;
+  if (kind === "text") return value instanceof CellError ? value.message : value;
+  if (value == null || value instanceof CellError) return value;
+  const text = toText(value, timezone).trim();
+  if (kind === "number") return typeof value === "number" ? value : /^-?(?:0|[1-9]\d*)(?:\.\d+)?$/.test(text) ? Number(text) : new CellError("不是数字");
+  if (value instanceof Date) return value;
+  if (!/^\d{4}-\d{2}-\d{2}(?:T\d{2}:\d{2}:\d{2}(?:\.\d+)?Z)?$/.test(text)) return new CellError("不是日期");
+  return toDate(text, timezone);
 }
 
 /** Every condition of a group, however deep. */

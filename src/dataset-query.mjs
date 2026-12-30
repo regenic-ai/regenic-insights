@@ -1,11 +1,14 @@
 import { createHash } from "node:crypto";
 import { ATTRIBUTE_WITHIN, FAILED_NOTE } from "./catalog.mjs";
+import { arrangeAxes } from "./axes.mjs";
 import { fieldType, isUnnamed } from "./compute.mjs";
 import { choiceName, fieldName } from "./datasets.mjs";
 import { allOf, cleanFilters, conditionsOf, emptyFilters } from "./filters.mjs";
 import { MEASURE_TIME } from "./measure-table.mjs";
 import { resolveMeasure } from "./measures.mjs";
+import { allow, LOCAL } from "./permissions.mjs";
 import { sortRecords } from "./record-list.mjs";
+import { testSelections } from "./selections.mjs";
 import { BoardError, enumerateBuckets, relativeDays, utcFromZoned } from "./shared.mjs";
 import { groupKey, measureRows, selectTableRows, toDetail, unpricedNote, unusableNote } from "./table-query.mjs";
 import { cleanView, degradeView } from "./views.mjs";
@@ -52,19 +55,36 @@ export function drilldown(engine, request, options = {}) {
   return { dataset_id: table.id, measure: measure.id, label: measure.label, items: items.slice(offset, offset + limit), total: items.length, offset, limit, ...(offset + limit < items.length ? { next_offset: offset + limit } : {}) };
 }
 
-/** Checks the request once, and settles everything the answer depends on. */
-function planOf(engine, request, { viewOf = () => null, locale = "zh", preview = false }) {
+/**
+ * Lays the records of a saved component out on its axes. Charts, tables, pivots, their details and their exports are all read from this,
+ * and it goes through the same plan as any other request.
+ */
+export function openGroups(engine, request, { axes, ...options }) {
+  const plan = planOf(engine, request, { ...options, saved: true });
+  const selected = plan.measures.map((measure) => rowsOf(engine, plan, measure));
+  const range = plan.time && { from: plan.time.from, to: plan.time.to, timezone: engine.timezone };
+  return { plan, selected, cells: arrangeAxes(engine, plan.table.id, axes, selected, plan.measures.map((measure) => measure.column), range) };
+}
+
+/** The records of a saved list, in its order. */
+export function openRecords(engine, request, { sorts, ...options }) {
+  const plan = planOf(engine, request, { ...options, saved: true });
+  return { plan, rows: sortRecords(engine, plan.table.id, rowsOf(engine, plan, null), sorts) };
+}
+
+/** Checks the request once, and settles everything the answer depends on. A `saved` component was checked when it was made. */
+function planOf(engine, request, { viewOf = () => null, locale = "zh", preview = false, saved = false, access = LOCAL, tests = [] }) {
   if (!request || typeof request !== "object") throw invalid("查询不合法");
-  if ((request.permission_context ?? "local") !== "local") throw new BoardError("还没有接入团队身份，只能查询本机数据", 403, "permission_unavailable");
+  allow(request.permission_context == null || request.permission_context === access.kind ? access : null, "view");
   const view = viewFor(engine, request, viewOf);
   const id = request.dataset_id ?? view?.dataset_id;
   if (typeof id !== "string" || !id) throw invalid("请选择数据集");
   if (view && view.dataset_id !== id) throw invalid("视图不属于这个数据集");
   const table = engine.table(id);
-  const time = timeOf(engine, table, request.time, view);
+  const time = timeOf(engine, table, request.time, view, saved);
   const ids = listOf(request.measures, MAX_MEASURES, "指标");
   const measures = ids.map((item) => {
-    const measure = resolveMeasure(engine, id, item, locale);
+    const measure = resolveMeasure(engine, id, item, locale, saved);
     const own = MEASURE_TIME[id];
     const builtIn = Boolean(measure.spec.table);
     if (builtIn && time && measure.spec.time_field !== "" && time.field !== own) throw new BoardError(`「${measure.label}」固定按「${table.byId.get(own).name}」统计，不能换时间字段`, 400, "invalid_measure");
@@ -76,10 +96,10 @@ function planOf(engine, request, { viewOf = () => null, locale = "zh", preview =
   if (dimensions.length && !measures.length) throw invalid("按字段分组时至少要选一个指标");
   if (time?.grain && dimensions.length > 1) throw invalid("按时间拆分时最多再选一个分组字段");
   const { group: global, ignored } = applicable(request.global_filters, table);
-  const filters = allOf(view?.filters, cleanFilters(request.filters, engine, id), cleanFilters(global, engine, id));
+  const filters = allOf(view?.filters, cleanFilters(request.filters, engine, id, { saved }), cleanFilters(global, engine, id, { saved }));
   for (const condition of conditionsOf(filters)) engine.field(id, condition.field_id);
   return {
-    request, view, table, time, measures, dimensions, filters, ignored, locale,
+    request, view, table, time, measures, dimensions, filters, ignored, locale, tests,
     missing_fields: view?.missing_fields ?? [],
     search: searchOf(engine, table, request, view),
     sorts: sortsOf(request, view),
@@ -97,10 +117,10 @@ function viewFor(engine, request, viewOf) {
 }
 
 /** `{ from, to }` or `{ relative }`, with a field and a grain. Relative days are worked out in the time zone of the query. */
-function timeOf(engine, table, time, view) {
+function timeOf(engine, table, time, view, saved) {
   if (time == null) return null;
   const field = engine.field(table.id, time.field || view?.time_field || table.time || missingTime(table));
-  if (fieldType(engine.schema, table.id, field.id) !== "datetime") throw invalid(`「${field.name}」不是时间字段`);
+  if (!saved && fieldType(engine.schema, table.id, field.id) !== "datetime") throw invalid(`「${field.name}」不是时间字段`);
   if (time.grain != null && !GRAINS.includes(time.grain)) throw invalid("时间粒度只能是日、周或月");
   let { from, to } = time;
   if (time.relative) {
@@ -158,13 +178,14 @@ function searchOf(engine, table, request, view) {
 
 /** Records one measure counts: its own definition, the request's filters, then the time range. */
 function rowsOf(engine, plan, measure) {
-  const { time, table, filters, search } = plan;
-  const { rows } = selectTableRows(engine, {
+  const { time, table, filters, search, tests } = plan;
+  let rows = selectTableRows(engine, {
     table: table.id,
     filters,
     ...(measure?.spec.filter ? { filter: { conjunction: "and", conditions: measure.spec.filter } } : {}),
     time_field: measure?.spec.time_field === "" || !time ? "" : time.field,
-  }, {}, time);
+  }, time);
+  if (tests.length) rows = rows.filter(testSelections(engine, table.id, tests));
   if (!search) return rows;
   const shown = (row, id) => {
     const cell = engine.cell(table.id, row, id);

@@ -213,6 +213,7 @@ function attributeFieldsOf(database) {
     names.add(name);
     const options = Array.isArray(field.options) ? field.options.filter((option) => option?.value && option?.label) : [];
     const labels = Object.fromEntries(options.map((option) => [option.value, option.label]));
+    const codes = new Map(options.map((option) => [option.label, option.value]));
     const type = field.type === "number" || field.type === "date" || field.type === "datetime" ? field.type : options.length ? "select" : "text";
     fields.push({
       id: fieldId,
@@ -221,9 +222,12 @@ function attributeFieldsOf(database) {
       ...(type === "select" ? { options: Object.keys(labels), labels } : {}),
       read: (raw) => {
         if (raw.source !== source) return null;
-        const value = attributesOf(raw)[field.key];
-        if (type !== "select" || value == null || value === "") return type === "select" ? null : value;
-        return new SelectValue(value, labels[value] ?? value);
+        const stored = attributesOf(raw)[field.key];
+        const value = typeof stored === "string" && !stored.trim() ? null : stored;
+        if (type !== "select" || value == null) return value;
+        // Some connectors send the option's name instead of its value. Both are the same choice.
+        const code = Object.hasOwn(labels, value) ? value : codes.get(value) ?? value;
+        return new SelectValue(code, labels[code] ?? code);
       },
     });
   };
@@ -352,14 +356,15 @@ export function createEngine(database, data, { now = new Date(), timezone = "UTC
       return loaded.get(key);
     },
     /** Rows inside the board's time range, channel and recipe, as far as the table has them. */
-    boardRows(tableId) {
+    boardRows(tableId, dated = true) {
       if (!board) return engine.rows(tableId);
-      if (!boarded.has(tableId)) {
+      const key = `${tableId}\n${dated}`;
+      if (!boarded.has(key)) {
         const table = engine.table(tableId);
         const wanted = BOARD_FILTERS.filter(([name, column]) => board[name] && table.scope.includes(column));
-        boarded.set(tableId, engine.rows(tableId, table.time ? board : undefined).filter((row) => wanted.every(([name, column]) => row.raw[column] === board[name])));
+        boarded.set(key, engine.rows(tableId, dated && table.time ? board : undefined).filter((row) => wanted.every(([name, column]) => row.raw[column] === board[name])));
       }
-      return boarded.get(tableId);
+      return boarded.get(key);
     },
     row(tableId, rowId) {
       if (!indexes.has(tableId)) indexes.set(tableId, new Map(engine.rows(tableId).map((row) => [row.id, row])));
@@ -528,7 +533,8 @@ export function createEngine(database, data, { now = new Date(), timezone = "UTC
   }
 
   function sourceRows(field) {
-    return field.follow_board ? engine.boardRows(field.from) : engine.rows(field.from);
+    // "filters" follows the channel and the recipe only: which work item is the latest does not depend on the dates.
+    return field.follow_board ? engine.boardRows(field.from, field.follow_board !== "filters") : engine.rows(field.from);
   }
 
   function answer(plan, field, wanted) {

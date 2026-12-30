@@ -1,272 +1,278 @@
-import { drilldown, queryDataset } from "./dataset-query.mjs";
-import { enumerateBuckets, pageStart } from "./shared.mjs";
+import { FAILED_NOTE } from "./catalog.mjs";
 import { componentQueryRequest } from "./component-query.mjs";
-import { MEASURE_SPEC, MEASURE_TIME } from "./measure-table.mjs";
+import { BOARD_FILTERS } from "./compute.mjs";
+import { openGroups } from "./dataset-query.mjs";
+import { MEASURE_SPEC, MEASURE_TIME, measureGroups, measuresOf } from "./measure-table.mjs";
+import { allow } from "./permissions.mjs";
+import { sortRecords } from "./record-list.mjs";
+import { selectionsFor } from "./selections.mjs";
+import { BoardError, comparedRange, pageStart } from "./shared.mjs";
+import { measureRows, ROLLUP_NAMES, toDetail, unpricedNote, unusableNote } from "./table-query.mjs";
+import { withView } from "./views.mjs";
 
 const PAGE_ROWS = 50;
-const ROLLUP_NAMES = { SUM: "", AVERAGE: "（平均）", MAX: "（最大）", MIN: "（最小）", MEDIAN: "（中位数）", P90: "（P90）" };
+const CHART_GROUPS = 8;
+const PIVOT_COLUMNS = 30;
+const LISTED = 20;
 
 /**
- * The first migration slice uses the generic engine for custom-table number cards and tables.
- * Charts keep the legacy path until their bucket and "other" semantics are adapted together.
+ * Every chart, table, pivot and card of a dashboard is answered here, whichever way it was saved, and so are the records behind them.
+ * `context` is `{ filter, range, now, access, engineAt, viewOf }`; `engineAt(range)` opens the records for one stretch of time.
  */
-export function canQueryTableWithEngine(engine, component) {
-  if (!component?.table || !["number", "table"].includes(component.presentation)) return false;
-  if (component.group_by?.some((group) => group.sort)) return false;
-  const timeField = Object.hasOwn(component, "time_field") ? component.time_field : engine.table(component.table).time;
-  return (component.group_by ?? []).every((group) => !group.grain || (group.field_id === timeField && Boolean(timeField)));
-}
-
-/** Number cards use one catalog measure and have no chart-only grouping semantics. */
-export function canQueryMeasureWithEngine(component) {
-  return Boolean(component?.dataset && component.presentation === "number" && component.measure && MEASURE_SPEC[component.measure]
-    && !component.split && !component.grain && !component.list_records);
-}
-
-/** The next migration slice covers custom charts with one continuous time axis. */
-export function canQueryChartWithEngine(engine, component) {
-  if (!component?.table || !["bar", "line"].includes(component.presentation)) return false;
-  const groups = component.group_by ?? [];
-  if (groups.length !== 1 || groups[0].sort || !groups[0].grain) return false;
-  const timeField = Object.hasOwn(component, "time_field") ? component.time_field : engine.table(component.table).time;
-  return Boolean(timeField) && groups[0].field_id === timeField;
-}
-
-export function queryMeasureWithEngine(engine, component, filter, range) {
-  const request = measureRequest(component, filter, range);
-  const answer = queryDataset(engine, request);
-  const value = answer.totals?.[component.measure] ?? null;
-  const notes = [
-    ...answer.warnings,
-    ...answer.ignored_filters.map((item) => item.reason),
-    ...(component.measure === "unreplied_count" ? ["不按时间筛选"] : []),
-  ].filter(Boolean);
-  return {
-    presentation: "number",
-    style: styleOf(value, component.measure),
-    value,
-    ...(notes.length ? { note: [...new Set(notes)].join(" ") } : {}),
-  };
-}
-
-export function drilldownMeasureWithEngine(engine, component, filter, range, key, offset, limit) {
-  const request = measureRequest(component, filter, range);
-  const answer = drilldown(engine, {
-    ...request,
-    drilldown: { key: genericKey(key, request), measure: component.measure, offset, limit },
-  });
-  return { items: answer.items, total: answer.total };
-}
-
-export function queryChartWithEngine(engine, component, filter, range) {
-  const group = component.group_by?.[0];
-  if (!group || enumerateBuckets(range, group.grain).length > 400) return null;
-  const request = tableRequest(engine, component, filter, range);
-  const answer = queryDataset(engine, request);
-  // The old renderer rejects oversized time axes and the generic endpoint caps large responses.
-  if (answer.next_offset != null) return null;
-  const columns = request.measures.map((id, index) => columnOf(engine, component, id, index));
-  const note = [...answer.warnings, ...answer.ignored_filters.map((item) => item.reason)].filter(Boolean).join(" ");
-  const result = {
-    presentation: component.presentation,
-    style: "value",
-    columns,
-    group_label: engine.field(component.table, group.field_id).name,
-    ...(note ? { note } : {}),
-  };
-  const points = answer.rows.map((row) => ({
-    key: row.time,
-    label: row._labels?.time ?? row.time,
-    values: request.measures.map((measure) => row[measure] ?? null),
-  }));
-  if (component.presentation === "line") {
-    return {
-      ...result,
-      series: columns.map((column, index) => ({
-        key: columns.length === 1 ? "all" : column.key,
-        label: columns.length === 1 ? component.title : column.label,
-        points: points.map((point) => {
-          const value = point.values[index];
-          return { key: point.key, label: point.label, value, style: styleOf(value, request.measures[index]) };
-        }),
-      })),
-    };
+export function queryComponent(component, context, offset = 0) {
+  allow(context.access, "view");
+  const shape = component.presentation;
+  try {
+    const view = open(component, context);
+    if (component.list_records) return listed(view, component);
+    const result = { presentation: shape, style: "value", ...(view.spec.table || view.cells.columns ? { columns: published(view, component) } : {}), ...(view.note ? { note: view.note } : {}), ...(view.label ? { group_label: view.label } : {}) };
+    if (shape === "number" || shape === "progress") return { ...result, ...cellOf(view, view.cells.rows[0], 0), ...extrasOf(component, context, view) };
+    if (shape === "pivot") return { ...result, ...pivoted(view, offset) };
+    if (shape === "table") return { ...result, ...tabled(view, offset) };
+    return { ...result, ...charted(view, component), ...targetOf(component, context, view) };
+  } catch (error) {
+    // One component that lost its table or field must not take the rest of the board down.
+    if (error instanceof BoardError && error.status !== 403) return { presentation: shape, style: "empty", error: error.message };
+    throw error;
   }
+}
+
+/** Everything behind one number. It opens the component the same way it was drawn, so the list always matches the number. */
+export function drillComponent(component, context, { key, series_key: seriesKey, column_key: columnKey, search = "", offset = 0, limit = 50 }) {
+  allow(context.access, "records");
+  const view = open(component, context);
+  const { engine, spec, cells, plan } = view;
+  const table = plan.table;
+  const text = String(search ?? "").trim().toLowerCase().slice(0, 100);
+  const page = (rows, column) => {
+    const items = rows.map((row) => toDetail(engine, table, row, column)).filter((item) => !text || item.label.toLowerCase().includes(text));
+    return { items: items.slice(offset, offset + limit), total: items.length };
+  };
+  if (component.list_records) return page(ordered(view, component).filter((row) => row.id === key), spec.columns[0]);
+  const whole = component.presentation === "number" || component.presentation === "progress" || key === "all" || key == null;
+  const row = whole ? { rows: view.selected } : cells.rows.find((item) => item.key === key);
+  if (!row) return { items: [], total: 0 };
+  const across = cells.columns ? (view.pivot ? cells.columns.findIndex((item) => item.key === columnKey) : cells.columns.findIndex((_, at) => groupName(component, at) === seriesKey)) : -1;
+  const at = Math.max(0, spec.columns.findIndex((column) => column.key === seriesKey));
+  // Named but not found means the group is gone since the page was drawn. Showing the whole row instead would be a different number.
+  if (view.pivot && columnKey != null && columnKey !== "all" && across < 0) return { items: [], total: 0 };
+  const { records } = measureRows(engine, table.id, spec.columns[at], across < 0 ? row.rows[spec.at[at]] : cells.at(row, across, spec.at[at]));
+  return page(table.time ? sortRecords(engine, table.id, records, [{ field_id: table.time, direction: "desc" }]) : records, spec.columns[at]);
+}
+
+/** Reads a component of either kind as the same thing: one dataset, some numbers, and the fields they are laid out by. */
+function describe(engine, component) {
+  const table = Boolean(component.table);
+  const datasetId = component.table ?? component.dataset;
+  const request = componentQueryRequest(component);
+  const own = engine.table(datasetId).time;
+  if (table) {
+    const columns = component.count_all
+      ? [{ key: `${component.id}:0`, label: "记录数", rollup: "COUNT", format: component.number_format ?? null }]
+      : component.series.map((item, index) => {
+        const field = engine.field(datasetId, item.field_id);
+        return {
+          key: `${component.id}:${index}`, label: field.name + ROLLUP_NAMES[item.rollup], rollup: item.rollup, field_id: item.field_id,
+          format: component.number_format ?? field.format ?? null, ...(field.unit && !component.number_format ? { unit: field.unit } : {}),
+        };
+      });
+    const ids = [...new Set(request.measures)];
+    return { table, datasetId, request, columns, at: request.measures.map((id) => ids.indexOf(id)), groups: component.group_by ?? [], timeField: component.time_field ?? own ?? "", fold: true };
+  }
+  const measures = measuresOf(component);
   return {
-    ...result,
-    buckets: points.map((point) => {
-      const primary = point.values[0];
-      return {
-        key: point.key,
-        label: point.label,
-        value: primary,
-        style: styleOf(primary, request.measures[0]),
-        ...(columns.length > 1 ? {
-          series: columns.map((column, index) => {
-            const value = point.values[index];
-            return { key: column.key, label: column.label, value, style: styleOf(value, request.measures[index]) };
-          }),
-        } : {}),
-      };
+    table, datasetId, request: { ...request, measures }, measures,
+    columns: measures.map((id) => {
+      const [series] = MEASURE_SPEC[id].series ?? [];
+      return { key: id, label: id, format: null, ...(series ? { rollup: series.rollup, field_id: series.field_id } : { rollup: "COUNT" }) };
+    }),
+    at: measures.map((_, index) => index),
+    groups: component.list_records ? [] : measureGroups(component),
+    timeField: MEASURE_SPEC[component.measure].time_field ?? MEASURE_TIME[datasetId],
+    fold: MEASURE_SPEC[component.measure].fold !== false,
+  };
+}
+
+function open(component, context, range = context.range, settled = null) {
+  let engine = context.engineAt(range);
+  const spec = describe(engine, component);
+  const picked = settled ?? selectionsFor(engine, context.filter, { id: component.id, dataset_id: spec.datasetId, time_field: spec.timeField }, range);
+  // Fields that follow the board have to follow the narrower time as well.
+  if (picked.range !== range) engine = context.engineAt(picked.range);
+  const pivot = component.presentation === "pivot";
+  const axes = axesOf(engine, spec, component, pivot);
+  const view = openGroups(engine, {
+    dataset_id: spec.datasetId,
+    measures: [...new Set(spec.request.measures)],
+    ...(spec.request.filters ? { filters: spec.request.filters } : {}),
+    global_filters: boardFilters(context.filter),
+    ...(spec.timeField ? { time: { field: spec.timeField, from: picked.range.from, to: picked.range.to } } : {}),
+    permission_context: context.access.kind,
+  }, { axes, tests: picked.tests, access: context.access });
+  if (pivot && view.cells.columns.length > 60) throw new BoardError("透视表的列超过 60 个，请换更粗的粒度，或把这个字段放到行上", 400, "too_many_buckets");
+  const { table } = view.plan;
+  const names = (fields) => fields.map((group) => engine.field(table.id, group.field_id).name);
+  const notes = [
+    ...(spec.timeField ? [] : ["不按时间筛选"]),
+    ...BOARD_FILTERS.filter(([name, column]) => context.filter[name] && !table.scope.includes(column)).map(([, , label]) => `${label}筛选不作用在这个组件上`),
+    ...picked.ignored.map((name) => `「${name}」的筛选不作用在这个组件上`),
+    unusableNote(engine, table.id, spec.columns, view.selected[0]),
+    unpricedNote(engine, table.id, spec.columns, view.selected[0]),
+    spec.measures?.includes("failed_count") ? FAILED_NOTE : "",
+    spec.measures?.slice(1).includes("unreplied_count") ? "未回复数看的是现在，不按时间筛选" : "",
+    view.cells.cut ? `只显示前 ${component.top.count} 组，另有 ${view.cells.cut} 组没有显示。` : "",
+  ];
+  return { ...view, engine, spec, pivot, range: picked.range, tests: picked.tests, note: [...new Set(notes.filter(Boolean))].join(" "), label: names(spec.groups).join(" / "), ...(pivot ? { across: names([component.pivot_by])[0] } : {}) };
+}
+
+/** Which fields nest in the rows, which one runs across, and how many groups there is room for. */
+function axesOf(engine, spec, component, pivot) {
+  const wide = component.presentation === "table";
+  const [first, second] = spec.groups;
+  const top = component.top;
+  const limits = wide || pivot ? {} : { limit: CHART_GROUPS, fold: spec.fold };
+  const main = first && {
+    ...first, ...limits,
+    ...(wide ? { newest: true } : {}),
+    ...(top
+      ? { top: top.count, other: top.other, sort: { type: "value", order: top.order, measure: spec.at[top.by] } }
+      // Days without records are drawn on charts, so the axis has no gaps. A table lists only what is there.
+      : wide || pivot ? {} : { fill: first.field_id === spec.timeField ? "range" : "seen" }),
+  };
+  if (!main) return { rows: [] };
+  if (pivot) return { rows: [main, ...(second ? [second] : [])], columns: [{ ...component.pivot_by, limit: PIVOT_COLUMNS }] };
+  if (wide) return { rows: [main, ...(second ? [{ ...second, newest: true }] : [])] };
+  return { rows: [main], ...(second ? { columns: [{ ...second, ...limits, fill: "seen" }] } : {}) };
+}
+
+function boardFilters(filter) {
+  const items = BOARD_FILTERS.filter(([name]) => filter[name]).map(([name]) => ({ field_id: name, operator: "equals", value: filter[name] }));
+  return items.length ? { logic: "and", items } : undefined;
+}
+
+const groupName = (component, at) => `${component.id}:g${at}`;
+const adds = (column) => column.rollup === "COUNT" || column.rollup === "SUM";
+
+function published({ spec, cells, pivot }, component) {
+  const describeColumn = ({ key, label, format, unit }) => ({ key, label, format, ...(unit ? { unit } : {}) });
+  if (!cells.columns || pivot) return spec.columns.map(describeColumn);
+  const [column] = spec.columns;
+  return cells.columns.map((item, at) => describeColumn({ ...column, key: groupName(component, at), label: item.label }));
+}
+
+function cellOf({ engine, spec, plan, cells }, row, at, across = null) {
+  const { value, style } = measureRows(engine, plan.table.id, spec.columns[at], cells.at(row, across, spec.at[at]));
+  return { value, style };
+}
+
+/** Lines of a chart: the groups of the second field, or one per number. */
+function linesOf(view, component) {
+  return view.cells.columns
+    ? view.cells.columns.map((item, index) => ({ key: groupName(component, index), label: item.label, at: (row) => cellOf(view, row, 0, index) }))
+    : view.spec.columns.map((column, index) => ({ key: column.key, label: column.label, at: (row) => cellOf(view, row, index) }));
+}
+
+function charted(view, component) {
+  const lines = linesOf(view, component);
+  const { rows, columns } = view.cells;
+  if (component.presentation === "line") {
+    const alone = lines.length === 1 && !columns && !view.spec.table;
+    return { series: lines.map((line) => ({ key: alone ? "all" : line.key, label: alone ? component.title : line.label, points: rows.map((row) => ({ key: row.key, label: row.label, ...line.at(row) })) })) };
+  }
+  return { buckets: rows.map((row) => drawn(view, row, lines)), ...(columns && adds(view.spec.columns[0]) ? { stacked: true } : {}) };
+}
+
+function drawn(view, row, lines) {
+  return {
+    key: row.key, label: row.label, ...cellOf(view, row, 0),
+    ...(lines.length > 1 || view.cells.columns ? { series: lines.map((line) => ({ key: line.key, label: line.label, ...line.at(row) })) } : {}),
+  };
+}
+
+function tabled(view, offset) {
+  const { rows } = view.cells;
+  const start = pageStart(offset, rows.length, PAGE_ROWS);
+  const lines = linesOf(view, {});
+  // Bars behind the rows are compared with the whole table, so a page does not change their length.
+  const most = rows.reduce((max, row) => Math.max(max, cellOf(view, row, 0).value ?? 0), 0);
+  return { rows: rows.slice(start, start + PAGE_ROWS).map((row) => drawn(view, row, lines)), total: rows.length, offset: start, limit: PAGE_ROWS, most };
+}
+
+/** Totals are worked out from the records again. Averages and medians of the cells would not add up to the right number. */
+function pivoted(view, offset) {
+  const { rows, columns } = view.cells;
+  const numbers = view.spec.columns.map((_, at) => at);
+  const start = pageStart(offset, rows.length, PAGE_ROWS);
+  const everything = { rows: view.selected };
+  const line = (row) => ({ cells: columns.map((_, across) => numbers.map((at) => cellOf(view, row, at, across).value)), total: numbers.map((at) => cellOf(view, row, at).value) });
+  return {
+    across_label: view.across,
+    across: columns.map(({ key, label }) => ({ key, label })),
+    rows: rows.slice(start, start + PAGE_ROWS).map((row) => ({ key: row.key, label: row.label, parts: row.parts.map((part) => part.label), ...line(row) })),
+    totals: line(everything),
+    total: rows.length, offset: start, limit: PAGE_ROWS,
+  };
+}
+
+/** The newest records of a measure, or the ones waiting longest when that is what the measure is about. */
+function ordered({ engine, spec, plan, selected }, component) {
+  const { records } = measureRows(engine, plan.table.id, spec.columns[0], selected[0]);
+  const time = MEASURE_TIME[component.dataset];
+  const sort = component.measure === "unreplied_count" ? { field_id: time, direction: "asc" }
+    : component.measure.startsWith("first_response") ? { field_id: "first_response_ms", direction: "asc" }
+      : { field_id: time, direction: "desc" };
+  return sortRecords(engine, plan.table.id, records, [sort]);
+}
+
+function listed(view, component) {
+  const { engine, spec, plan } = view;
+  const rows = ordered(view, component);
+  const { style } = measureRows(engine, plan.table.id, spec.columns[0], view.selected[0]);
+  return {
+    presentation: "table", style, ...(view.note ? { note: view.note } : {}),
+    rows: rows.slice(0, LISTED).map((row) => {
+      const detail = toDetail(engine, plan.table, row, spec.columns[0]);
+      return { ...detail, value: detail.value ?? 1 };
     }),
   };
 }
 
-export function drilldownChartWithEngine(engine, component, filter, range, key, seriesKey, offset, limit) {
-  const request = tableRequest(engine, component, filter, range);
-  const columns = request.measures.map((id, index) => columnOf(engine, component, id, index));
-  const at = columns.findIndex((column) => column.key === seriesKey);
-  const measure = request.measures[at >= 0 ? at : 0];
-  const answer = drilldown(engine, {
-    ...request,
-    drilldown: { key: genericKey(key, request), measure, offset, limit },
-  });
-  return { items: answer.items, total: answer.total };
+function extrasOf(component, context, view) {
+  return { ...compareOf(component, context, view), ...targetOf(component, context, view) };
 }
 
-/** Runs a custom-table component through QueryRequest and adapts the result to the existing page shape. */
-export function queryTableWithEngine(engine, component, filter, range, offset = 0) {
-  const request = tableRequest(engine, component, filter, range);
-  const answer = queryDataset(engine, request);
-  // The generic endpoint caps a response at 500 rows. The old table renderer can still page past that point.
-  if (answer.next_offset != null) return null;
-  const columns = request.measures.map((id, index) => columnOf(engine, component, id, index));
-  const note = [...answer.warnings, ...answer.ignored_filters.map((item) => item.reason)].filter(Boolean).join(" ");
-  const result = {
-    presentation: component.presentation,
-    style: "value",
-    columns,
-    ...(note ? { note } : {}),
-  };
-  if (component.presentation === "number") {
-    const value = answer.totals?.[request.measures[0]] ?? null;
-    return { ...result, value, style: styleOf(value, request.measures[0]) };
+/** The same number for an earlier period, with the dates it stands for, so nobody has to guess what it is compared with. */
+function compareOf(component, context, view) {
+  if (!component.compare) return {};
+  const kind = component.compare;
+  if (!view.spec.timeField) return { compare: { kind, error: "这个数不按时间筛选，不能和其他时段比较" } };
+  const range = comparedRange(view.range, kind, context.now);
+  // A picked day already narrowed the range, so only the other picks apply to the earlier period.
+  const past = open(component, context, range, { tests: view.tests, range, ignored: [] });
+  const { value } = cellOf(past, past.cells.rows[0], 0);
+  const now = cellOf(view, view.cells.rows[0], 0).value;
+  return { compare: {
+    kind, value, from: range.from, to: range.to, ...(range.partial ? { partial: true } : {}),
+    difference: now == null || value == null ? null : now - value,
+    ratio: now == null || !value ? null : (now - value) / Math.abs(value),
+  } };
+}
+
+/** A target always says where it comes from: typed in by hand, or a field of a table. */
+function targetOf(component, context, view) {
+  const target = component.target;
+  if (!target) return {};
+  if (target.kind === "value") return { target: { value: target.value, source: target.note || "手动填写" } };
+  try {
+    const { engine } = view;
+    const card = withView({ id: component.id, table: target.table, presentation: "number", time_field: "", series: [{ field_id: target.field_id, rollup: target.rollup }], ...(target.view_id ? { view_id: target.view_id } : {}) }, context.viewOf, engine);
+    if (card.view_error) throw new BoardError(card.view_error);
+    // The board's filters are about what is measured. The rows of a target are picked by its view.
+    const found = open({ ...card, time_field: "" }, { ...context, filter: {} });
+    const named = target.view_id ? context.viewOf(target.view_id)?.name : "";
+    return { target: { value: cellOf(found, found.cells.rows[0], 0).value, source: `${engine.table(target.table).name}${named ? ` · ${named}` : ""}：${found.spec.columns[0].label}` } };
+  } catch (error) {
+    if (!(error instanceof BoardError)) throw error;
+    return { target: { value: null, error: error.message } };
   }
-  const visible = answer.rows.filter((row) => request.time?.grain || request.measures.some((measure) => row[measure] != null));
-  const rows = visible.map((row) => rowOf(row, request, columns));
-  const total = rows.length;
-  const start = pageStart(offset, total, PAGE_ROWS);
-  const drawn = rows.slice(start, start + PAGE_ROWS);
-  const most = rows.reduce((max, row) => Math.max(max, row.value ?? 0), 0);
-  return {
-    ...result,
-    rows: drawn,
-    total,
-    offset: start,
-    limit: PAGE_ROWS,
-    most,
-  };
-}
-
-/** Uses the same request as the migrated renderer to open the records behind one table cell. */
-export function drilldownTableWithEngine(engine, component, filter, range, key, seriesKey, offset, limit) {
-  const request = tableRequest(engine, component, filter, range);
-  const columns = request.measures.map((id, index) => columnOf(engine, component, id, index));
-  const at = columns.findIndex((column) => column.key === seriesKey);
-  const measure = request.measures[at >= 0 ? at : 0];
-  const answer = drilldown(engine, {
-    ...request,
-    drilldown: { key: genericKey(key, request), measure, offset, limit },
-  });
-  return { items: answer.items, total: answer.total };
-}
-
-function genericKey(key, request) {
-  if (key === "all" || key == null) return null;
-  // The legacy result exposes a bare key for one dimension, while Query Engine
-  // keeps every grouping key in an array so multi-dimensional drilldown is stable.
-  if ((request.dimensions ?? []).length === 1 && !request.time?.grain) return JSON.stringify([key]);
-  if (!(request.dimensions ?? []).length && request.time?.grain) return JSON.stringify([key]);
-  return key;
-}
-
-function tableRequest(engine, component, filter, range) {
-  const timeField = Object.hasOwn(component, "time_field") ? component.time_field : engine.table(component.table).time;
-  const groups = component.group_by ?? [];
-  const timeGroup = groups.find((group) => group.field_id === timeField && group.grain);
-  // Tables list only days that have rows. The generic time bucket fills empty days,
-  // so a table keeps its date field as an ordinary dimension and uses time only to filter.
-  const dimensions = groups.filter((group) => component.presentation === "table" || group !== timeGroup).map((group) => group.field_id);
-  const bucketedTime = component.presentation !== "table" && Boolean(timeGroup);
-  const declaration = componentQueryRequest(component, { from: range.from, to: range.to, timezone: range.timezone });
-  return {
-    ...declaration,
-    view_id: undefined,
-    dimensions,
-    ...(timeField ? { time: { field: timeField, from: range.from, to: range.to, ...(bucketedTime && timeGroup?.grain ? { grain: timeGroup.grain } : {}) } } : {}),
-    ...boardFilters(filter),
-    limit: 500,
-    offset: 0,
-    ...(component.presentation === "table" && timeGroup ? { sort: { field: timeField, direction: "desc" } } : {}),
-  };
-}
-
-function measureRequest(component, filter, range) {
-  const spec = MEASURE_SPEC[component.measure];
-  const declaration = componentQueryRequest(component, { from: range.from, to: range.to, timezone: range.timezone });
-  const timeField = spec.time_field === "" ? "" : MEASURE_TIME[component.dataset];
-  return {
-    ...declaration,
-    view_id: undefined,
-    measures: [component.measure],
-    dimensions: [],
-    ...(timeField ? { time: { field: timeField, from: range.from, to: range.to } } : {}),
-    ...boardFilters(filter),
-  };
-}
-
-function boardFilters(filter) {
-  if (!filter?.channel && !filter?.recipe_id) return {};
-  return { global_filters: { logic: "and", items: [
-    ...(filter.channel ? [{ field_id: "channel", operator: "equals", value: filter.channel }] : []),
-    ...(filter.recipe_id ? [{ field_id: "recipe_id", operator: "equals", value: filter.recipe_id }] : []),
-  ] } };
-}
-
-function columnOf(engine, component, id, index) {
-  if (id === "count") return { key: `${component.id}:${index}`, label: "记录数", format: component.number_format ?? null };
-  const [operator, fieldId] = id.split(":", 2);
-  const field = engine.field(component.table, fieldId);
-  const rollup = { sum: "SUM", avg: "AVERAGE", max: "MAX", min: "MIN", median: "MEDIAN", p90: "P90" }[operator] ?? "SUM";
-  return {
-    key: `${component.id}:${index}`,
-    label: `${field.name}${ROLLUP_NAMES[rollup]}`,
-    format: component.number_format ?? field.format ?? null,
-  };
-}
-
-function rowOf(row, request, columns) {
-  const keys = [];
-  const labels = [];
-  if (row.time != null) {
-    keys.push(row.time);
-    labels.push(row._labels?.time ?? row.time);
-  }
-  for (const dimension of request.dimensions ?? []) {
-    keys.push(row[dimension]);
-    labels.push(row._labels?.[dimension] ?? row[dimension]);
-  }
-  const key = keys.length > 1 ? JSON.stringify(keys) : keys[0] ?? "all";
-  const label = labels.join(" / ") || "全部";
-  const primary = request.measures[0];
-  const value = row[primary] ?? null;
-  return {
-    key,
-    label,
-    value,
-    style: styleOf(value, primary),
-    ...(columns.length > 1 ? {
-      series: columns.map((column, index) => {
-        const measure = request.measures[index];
-        const seriesValue = row[measure] ?? null;
-        return { key: column.key, label: column.label, value: seriesValue, style: styleOf(seriesValue, measure) };
-      }),
-    } : {}),
-  };
-}
-
-function styleOf(value, measure) {
-  if (value == null) return "empty";
-  if (value === 0 && measure === "count") return "zero";
-  return "value";
 }

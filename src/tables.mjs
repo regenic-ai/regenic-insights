@@ -1,11 +1,11 @@
 import { randomBytes } from "node:crypto";
-import { existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
+import { copyFileSync, existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { AGGREGATES, CHOICES_REV, dependencies, LOOKUP_OPERATORS, migrateChoiceConstants, namesToIds, SYSTEM_IDS, SYSTEM_NAMES } from "./compute.mjs";
 import { CellError, LinkValue, mentionsText, parseFormula } from "./formula.mjs";
 import { markPriceHelpers, priceTables, readPrices } from "./prices.mjs";
 import { mergePreset, presetTables, syncCurrency } from "./preset-tables.mjs";
-import { addRunFields } from "./run-fields.mjs";
+import { addRunFields, scopeStateFields } from "./run-fields.mjs";
 import { BoardError } from "./shared.mjs";
 
 export const STORED_TYPES = ["text", "number", "select", "date", "checkbox", "link"];
@@ -16,8 +16,8 @@ const MAX_FIELDS = 40;
 const MAX_ROWS = 2000;
 const MAX_TEXT = 2000;
 const NUMBER_LIMIT = 1e15;
-/** 1 added the run fields and marked the price lookups as helpers. 2 added the latest item and run on conversations. */
-const DATA_REV = 2;
+/** 1 added the run fields and marked the price lookups as helpers. 2 added the latest item and run on conversations. 3 made the latest item follow the board's recipe. */
+const DATA_REV = 3;
 
 function newId(prefix) {
   return `${prefix}_${randomBytes(6).toString("hex")}`;
@@ -61,7 +61,7 @@ function cleanLookup(input, table, schema) {
   });
   // Only records from Regenic have a time, a channel or a recipe the board can filter by.
   const follows = input.follow_board === true && Boolean(from.time || from.scope.length);
-  return { from: input.from, select: input.select, conjunction: input.conjunction === "or" ? "or" : "and", where, aggregate: input.aggregate, ...(input.aggregate === "latest" ? { order_by: input.order_by } : {}), ...(follows ? { follow_board: true } : {}) };
+  return { from: input.from, select: input.select, conjunction: input.conjunction === "or" ? "or" : "and", where, aggregate: input.aggregate, ...(input.aggregate === "latest" ? { order_by: input.order_by } : {}), ...(follows ? { follow_board: true } : input.follow_board === "filters" && from.scope.length ? { follow_board: "filters" } : {}) };
 }
 
 /** Checks one field against the tables as they are now and returns what to store. */
@@ -266,9 +266,14 @@ export function openTables(path, { initial = () => null } = {}) {
     data = initial() ?? { tables: [], system: {} };
   }
   if (data.rev !== DATA_REV) {
+    if (existsSync(path)) copyFileSync(path, `${path}.before-rev-${DATA_REV}`);
     commit((next) => {
-      addRunFields(next);
-      markPriceHelpers(next);
+      // Fields people deleted after revision 2 stay deleted.
+      if ((next.rev ?? 0) < 2) {
+        addRunFields(next);
+        markPriceHelpers(next);
+      }
+      scopeStateFields(next);
       next.rev = DATA_REV;
     });
   }

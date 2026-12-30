@@ -36,7 +36,7 @@ export function componentQuery(component) {
     const measures = component.count_all
       ? ["count"]
       : (component.series ?? []).map((item) => `${ROLLUP_OPERATORS[item.rollup] ?? String(item.rollup).toLowerCase()}:${item.field_id}`);
-    const dimensions = (component.group_by ?? []).map((item) => ({
+    const dimensions = [...(component.group_by ?? []), ...(component.pivot_by ? [component.pivot_by] : [])].map((item) => ({
       field_id: item.field_id,
       ...(item.grain ? { grain: item.grain } : {}),
     }));
@@ -49,7 +49,7 @@ export function componentQuery(component) {
       ...(dimensions.length ? { dimensions } : {}),
       ...(timeField ? { time_field: timeField } : {}),
       ...(timeDimension?.grain ? { grain: timeDimension.grain } : {}),
-      ...(filterGroup(component.filter ?? component.filters) ? { filters: filterGroup(component.filter ?? component.filters) } : {}),
+      filters: filtersOf(component),
       ...(component.presentation === "list" ? { columns: component.columns ?? [] } : {}),
       presentation: component.presentation,
     });
@@ -63,14 +63,14 @@ export function componentQuery(component) {
     measures,
     ...(split ? { dimensions: [{ field_id: split }] } : {}),
     ...(component.grain ? { time_field: MEASURE_TIME[datasetId] ?? null, grain: component.grain } : {}),
-    ...(filterGroup(component.filter ?? component.filters) ? { filters: filterGroup(component.filter ?? component.filters) } : {}),
+    filters: filtersOf(component),
     ...(component.presentation === "list" ? { columns: component.columns ?? [] } : {}),
     presentation: component.presentation === "list" && component.measure === LIST_MEASURE ? "legacy_list" : component.presentation,
   });
 }
 
 /** Converts a component declaration into the generic query request shape when a time range is available. */
-export function componentQueryRequest(component, { from, to, timezone = "UTC", permission_context = "local" } = {}) {
+export function componentQueryRequest(component, { from, to, timezone = "UTC", permission_context = undefined } = {}) {
   const query = componentQuery(component);
   if (!query) return null;
   const timeField = query.time_field;
@@ -84,6 +84,12 @@ export function componentQueryRequest(component, { from, to, timezone = "UTC", p
     timezone,
     permission_context,
   });
+}
+
+/** A component that names a view has to satisfy the view's conditions and its own. */
+function filtersOf(component) {
+  const groups = [component.filters, component.filter].map(filterGroup).filter((group) => group?.items?.length);
+  return groups.length > 1 ? { logic: "and", items: groups } : groups[0] ?? null;
 }
 
 function filterGroup(input) {

@@ -157,3 +157,25 @@ export function pageStart(offset, total, size) {
   const page = (at) => Math.max(0, Math.floor(at / size) * size);
   return Math.min(page(total - 1), page(Number(offset) || 0));
 }
+
+/** The same clock time some days or years earlier, on the calendar of the time zone. 29 February becomes the 28th. */
+function shift(instant, { days = 0, years = 0 }, timezone) {
+  const parts = zonedParts(new Date(instant), timezone);
+  const [year, month, day] = [Number(parts.year) - years, Number(parts.month), Number(parts.day)];
+  const last = new Date(Date.UTC(year, month, 0)).getUTCDate();
+  const moved = addDays(year, month, Math.min(day, last), -days);
+  const sinceMidnight = Date.parse(instant) - Date.parse(utcFromZoned(Number(parts.year), month, day, timezone));
+  return new Date(Date.parse(utcFromZoned(moved.year, moved.month, moved.day, timezone)) + sinceMidnight).toISOString();
+}
+
+/**
+ * What a period is compared with: the one right before it, or the same dates a year ago.
+ * A period still going on is compared up to the same moment, because half a day against a whole one always looks like a drop.
+ */
+export function comparedRange(range, kind, now = new Date()) {
+  const running = now.getTime() > Date.parse(range.from) && now.getTime() < Date.parse(range.to);
+  const end = running ? now.toISOString() : range.to;
+  const days = Math.max(1, Math.round((Date.parse(range.to) - Date.parse(range.from)) / 86_400_000));
+  const by = kind === "year" ? { years: 1 } : { days };
+  return { from: shift(range.from, by, range.timezone), to: shift(end, by, range.timezone), timezone: range.timezone, partial: running };
+}

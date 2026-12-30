@@ -1069,7 +1069,7 @@ test("a list field that asks for too much leaves the rest of the board alone", (
     const large = () => {
       const real = engine();
       const rows = real.rows;
-      const many = new Proxy(rows("work_runs"), { get: (list, key) => (key === "length" ? 50_000_000 : list[key]) });
+      const many = new Proxy(rows("work_runs"), { get: (list, key) => (key === "length" ? 50_000_000 : key === Symbol.iterator ? () => list.values() : list[key]) });
       // Lookups read the whole run table. A board measure reads the rows in range, which stay the real ones.
       real.rows = (tableId, range) => (tableId === "work_runs" && !range ? many : rows(tableId, range));
       return real;
