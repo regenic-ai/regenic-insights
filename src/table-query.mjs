@@ -1,10 +1,10 @@
 import { BOARD_FILTERS, matches } from "./compute.mjs";
-import { CellError, isBlank, LinkValue, toText } from "./formula.mjs";
-import { addGrain, BoardError, bucketStart, enumerateBuckets, isoDate, pageStart, zonedParts } from "./shared.mjs";
+import { CellError, isBlank, LinkValue, SelectValue, toText } from "./formula.mjs";
+import { addGrain, BoardError, bucketStart, enumerateBuckets, isoDate, nearestRank, pageStart, zonedParts } from "./shared.mjs";
 import { cleanFormat } from "./tables.mjs";
 
-export const ROLLUPS = ["SUM", "AVERAGE", "MAX", "MIN"];
-const ROLLUP_NAMES = { SUM: "", AVERAGE: "（平均）", MAX: "（最大）", MIN: "（最小）" };
+export const ROLLUPS = ["SUM", "AVERAGE", "MAX", "MIN", "MEDIAN", "P90"];
+const ROLLUP_NAMES = { SUM: "", AVERAGE: "（平均）", MAX: "（最大）", MIN: "（最小）", MEDIAN: "（中位数）", P90: "（P90）" };
 const GRAINS = ["day", "week", "month"];
 const PRESENTATIONS = ["number", "bar", "line", "pie", "table"];
 /** Names follow the dashboard filters of Feishu Base; the right side is the comparison shared with lookups. */
@@ -139,15 +139,21 @@ function measure(engine, tableId, column, rows) {
   let count = 0;
   let result = null;
   const records = [];
+  const samples = [];
   for (const row of rows) {
     const value = numeric(engine.value(tableId, row, column.field_id));
     if (value == null) continue;
     records.push(row);
+    samples.push(value);
     count += 1;
     if (result == null) result = value;
     else if (column.rollup === "MAX") result = Math.max(result, value);
     else if (column.rollup === "MIN") result = Math.min(result, value);
     else result += value;
+  }
+  if (column.rollup === "MEDIAN" || column.rollup === "P90") {
+    const ranked = nearestRank(samples, column.rollup === "P90" ? 90 : 50);
+    return ranked == null ? { value: null, style: "empty", records } : { value: ranked, style: "value", records };
   }
   if (result == null) return { value: null, style: "empty", records };
   return { value: column.rollup === "AVERAGE" ? result / count : result, style: "value", records };
@@ -158,6 +164,18 @@ function numeric(value) {
   if (typeof value === "boolean") return value ? 1 : 0;
   if (typeof value === "string" && /^-?\d+(?:\.\d+)?$/.test(value.trim())) return Number(value);
   return null;
+}
+
+/** A partial amount must not look complete when some tokens have no price. */
+function unpricedNote(engine, tableId, columns, rows) {
+  const flag = tableId === "work_runs" ? "amount_unpriced" : tableId === "conversations" ? "conversation_amount_unpriced" : "";
+  if (!flag || !columns.some((column) => String(column.field_id || "").includes("amount"))) return "";
+  if (!engine.schema.get(tableId)?.byId.has(flag)) return "";
+  const hit = rows.some((row) => {
+    const value = engine.value(tableId, row, flag);
+    return typeof value === "number" && value > 0;
+  });
+  return hit ? "有未定价的 token，金额只含已经定价的部分。" : "";
 }
 
 /** Blank cells are left out in silence; cells that hold something unusable are counted and reported. */
@@ -186,6 +204,7 @@ function groupKey(engine, value, grain) {
     return { key, label: key };
   }
   if (value instanceof LinkValue) return { key: value.id, label: value.text };
+  if (value instanceof SelectValue) return { key: value.code, label: value.text };
   return { key: toText(value, engine.timezone), label: toText(value, engine.timezone) };
 }
 
@@ -193,7 +212,7 @@ function groupKey(engine, value, grain) {
  * Splits rows by one field and sorts. Charts keep `limit` groups, and the rest go to "other"; tables keep all and start from the newest day.
  * Only charts fill in the days without rows, so their axis stays continuous; a table lists the groups that have rows.
  */
-function split(engine, tableId, group, rows, columns, { limit = Infinity, range, timeField, fill = true }) {
+function split(engine, tableId, group, rows, columns, { limit = Infinity, range, timeField, fill = true, fold = true }) {
   const field = engine.field(tableId, group.field_id);
   const found = new Map();
   let dated = false;
@@ -225,6 +244,8 @@ function split(engine, tableId, group, rows, columns, { limit = Infinity, range,
     return sign * (left.score - right.score) || byLabel(left, right);
   });
   if (timeline || scored.length <= limit) return { items: scored, timeline };
+  // Rates, medians and percentiles cannot be folded: keep the first groups and leave the rest off the chart.
+  if (fold === false) return { items: scored.slice(0, limit), timeline };
   // The groups past the chart's limit stay in "other" and are summarised the same way, including an average, a maximum or a minimum.
   const rest = scored.slice(limit - 1).flatMap((item) => item.records);
   return { items: [...scored.slice(0, limit - 1), { key: "other", label: "其他", records: rest }], timeline };
@@ -251,11 +272,13 @@ function arrange(engine, component, filter, range) {
   const columns = columnsOf(engine, component);
   const failed = unusable(engine, table.id, columns, rows);
   if (failed) notes.push(failed);
+  const unpriced = unpricedNote(engine, table.id, columns, rows);
+  if (unpriced) notes.push(unpriced);
   const [first, second] = component.group_by ?? [];
   const base = { table, columns, note: notes.join(" "), rows };
   if (!first) return base;
   const wide = component.presentation === "table";
-  const outer = split(engine, table.id, first, rows, columns, { range, timeField, limit: wide ? Infinity : 8, fill: !wide });
+  const outer = split(engine, table.id, first, rows, columns, { range, timeField, limit: wide ? Infinity : 8, fill: !wide, fold: component.fold !== false });
   base.groups = outer.items;
   base.groupLabel = engine.field(table.id, first.field_id).name;
   if (!second) return base;
@@ -266,7 +289,7 @@ function arrange(engine, component, filter, range) {
     return base;
   }
   // Second-level groups are chosen once for the whole chart, so a colour means the same thing in every column.
-  const inner = split(engine, table.id, second, rows, columns, { range, timeField: "", limit: 8 });
+  const inner = split(engine, table.id, second, rows, columns, { range, timeField: "", limit: 8, fold: component.fold !== false });
   const place = new Map(inner.items.flatMap((item, index) => item.records.map((row) => [row, index])));
   base.inner = inner.items.map((item, index) => ({ key: `${component.id}:g${index}`, label: item.label }));
   base.groups = outer.items.map((group) => {

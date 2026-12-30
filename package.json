@@ -1,6 +1,6 @@
 {
   "name": "@regenicapi/regenic-insights",
-  "version": "0.2.0",
+  "version": "0.2.1",
   "description": "按连接器、规则和 Agent 统计同步量、运行结果和耗时。",
   "keywords": [
     "regenic-plugin",
@@ -44,8 +44,8 @@
     ],
     "changelog": "CHANGELOG.md",
     "releaseSummaries": {
-      "en": "Adds data tables with lookups and formulas. Amounts are now set up in tables instead of the price panel.",
-      "zh": "新增数据表、查找引用和公式。金额改在数据表里配置，不再使用单价面板。"
+      "en": "New installs include an empty recipe price table and amount fields on runs and conversations.",
+      "zh": "新装时带上空的链路单价表，以及运行和会话上的金额字段。"
     },
     "legacyIds": [
       "bioby.insights"

@@ -97,10 +97,10 @@ export const tablesHtml = String.raw`
 export const tablesScript = String.raw`
 const FIELD_KINDS = { text: ["文本", "A"], number: ["数字", "#"], select: ["单选", "◉"], date: ["日期", "日"], datetime: ["时间", "时"], checkbox: ["复选框", "☑"], link: ["关联", "↗"], lookup: ["查找引用", "⌕"], formula: ["公式", "ƒ"], id: ["编号", "№"] };
 const FORMAT_NAMES = [["", "默认"], ["digital", "千分位 1,234"], ["digital_without_separator", "整数或小数 1234"], ["percentage_rounded", "百分比 12%"], ["cyn_rounded", "人民币 ¥"], ["dollar_rounded", "美元 $"]];
-const AGGREGATE_NAMES = [["sum", "求和"], ["average", "平均值"], ["max", "最大值"], ["min", "最小值"], ["counta", "计数"], ["unique_counta", "去重计数"], ["raw_value", "原样列出"], ["unique", "去重列出"]];
+const AGGREGATE_NAMES = [["sum", "求和"], ["average", "平均值"], ["max", "最大值"], ["min", "最小值"], ["counta", "计数"], ["unique_counta", "去重计数"], ["raw_value", "原样列出"], ["unique", "去重列出"], ["latest", "最新一条"]];
 const LOOKUP_NAMES = [["==", "等于"], ["!=", "不等于"], [">", "大于"], [">=", "大于等于"], ["<", "小于"], ["<=", "小于等于"], ["empty", "为空"], ["non_empty", "不为空"]];
 const FILTER_NAMES = [["is", "等于"], ["isNot", "不等于"], ["contains", "包含"], ["doesNotContain", "不包含"], ["isGreater", "大于"], ["isGreaterEqual", "大于等于"], ["isLess", "小于"], ["isLessEqual", "小于等于"], ["isEmpty", "为空"], ["isNotEmpty", "不为空"]];
-const ROLLUP_NAMES = [["SUM", "求和"], ["AVERAGE", "平均值"], ["MAX", "最大值"], ["MIN", "最小值"]];
+const ROLLUP_NAMES = [["SUM", "求和"], ["AVERAGE", "平均值"], ["MAX", "最大值"], ["MIN", "最小值"], ["MEDIAN", "中位数"], ["P90", "P90"]];
 const TABLE_PAGE = 50;
 let TABLES = [];
 let FUNCTIONS = [];
@@ -316,7 +316,7 @@ function editCell(field, cell) {
   const stored = cell ? (cell.number != null ? cell.number : cell.value != null ? cell.value : "") : "";
   if (field.type === "checkbox") return '<td class="edit"><input type="checkbox"' + attribute + (stored === true ? " checked" : "") + "></td>";
   if (field.type === "select") {
-    return '<td class="edit"><select' + attribute + '><option value=""></option>' + picks(field.options.map(function (option) { return [option, option]; }), stored) + "</select></td>";
+    return '<td class="edit"><select' + attribute + '><option value=""></option>' + picks(optionPairs(field), stored) + "</select></td>";
   }
   if (field.type === "link") return '<td class="edit"><button type="button"' + attribute + ' title="' + esc(cell ? cell.text : "") + '">' + (cell ? esc(cell.text) : '<span class="soft">留空</span>') + "</button></td>";
   const kind = field.type === "date" ? ' type="date"' : field.type === "number" ? ' type="text" inputmode="decimal"' : ' type="text"';
@@ -346,7 +346,7 @@ async function loadRows() {
   const kept = $("#t-grid").scrollLeft;
   $("#t-grid").innerHTML = "<table><thead><tr>" + head + (table.system ? "" : "<th></th>") + "</tr></thead><tbody>" + rows + more + "</tbody></table>";
   $("#t-grid").scrollLeft = kept;
-  $("#t-page").innerHTML = "<span>共 " + result.total.toLocaleString("zh-CN") + " 行</span>" + (result.total > limit
+  $("#t-page").innerHTML = "<span>共 " + result.total.toLocaleString(typeof locale === "string" ? locale : "zh-CN") + " 行</span>" + (result.total > limit
     ? '<div class="grow"></div><span>' + (tableOffset / limit + 1) + " / " + Math.ceil(result.total / limit) + '</span><button type="button" data-turn="-1"' + (tableOffset ? "" : " disabled") + '>上一页</button><button type="button" data-turn="1"' + (tableOffset + limit < result.total ? "" : " disabled") + ">下一页</button>"
     : "");
   $("#t-page").querySelectorAll("[data-turn]").forEach(function (button) {
@@ -517,10 +517,13 @@ function bindFormat(prefix, read, write) {
   if (digits) digits.onchange = change;
 }
 /** The value side of a condition, shaped by the field it is compared with. */
+function optionPairs(field) {
+  return (field.options || []).map(function (option) { return [option, (field.labels && field.labels[option]) || option]; });
+}
 function valueInput(field, value, name) {
   const attribute = ' data-' + name + ' title="要比较的值"';
   if (field && field.result === "checkbox") return '<select class="select"' + attribute + ">" + picks([["", "请选择"], ["true", "是"], ["false", "否"]], value == null ? "" : String(value)) + "</select>";
-  if (field && field.options && field.options.length) return '<select class="select"' + attribute + ">" + picks([["", "请选择"]].concat(field.options.map(function (option) { return [option, option]; })), value == null ? "" : value) + "</select>";
+  if (field && field.options && field.options.length) return '<select class="select"' + attribute + ">" + picks([["", "请选择"]].concat(optionPairs(field)), value == null ? "" : value) + "</select>";
   return '<input class="text"' + attribute + (isDated(field) ? ' type="date"' : ' type="text"') + ' placeholder="填写" value="' + esc(value == null ? "" : value) + '">';
 }
 function readValue(field, text) {
@@ -579,7 +582,8 @@ function lookupHtml(table, draft, section) {
     section("条件", (draft.where.length > 1 ? '<div class="crow"><select class="select" id="tf-conjunction">' + picks([["and", "所有条件都满足"], ["or", "满足任意一个"]], draft.conjunction || "and") + "</select></div>" : "") + conditions +
       '<button type="button" class="addlink" id="tf-more">＋ 添加条件</button>', "左边是「" + esc(from.name || "") + "」的字段") +
     section("取哪个字段", '<select class="select" id="tf-select">' + fieldPicks(from.fields, draft.select, null, draft.from) + "</select>") +
-    section("怎么汇总", '<select class="select" id="tf-aggregate">' + picks(AGGREGATE_NAMES, draft.aggregate) + "</select>") +
+    section("怎么汇总", '<select class="select" id="tf-aggregate">' + picks(AGGREGATE_NAMES, draft.aggregate) + "</select>" +
+      (draft.aggregate === "latest" ? '<div style="margin-top:8px"><select class="select" id="tf-order">' + fieldPicks(from.fields, draft.order_by, "按哪个字段取最新", draft.from) + "</select></div>" : "")) +
     (from.time || (from.scope || []).length ? section("算哪些记录", '<select class="select" id="tf-follow">' + picks([["", "全部记录"], ["board", "只算仪表盘筛选范围内的记录"]], draft.follow_board ? "board" : "") + "</select>" +
       (draft.follow_board ? '<p class="tnote">在仪表盘上跟着日期、渠道和链路筛选变化。数据表和下面的预览里没有筛选，按全部记录算。</p>' : "")) : "");
 }
@@ -598,7 +602,8 @@ function bindField(table, draft) {
   if ($("#tf-options")) $("#tf-options").oninput = function () { draft.options = $("#tf-options").value.split("\n"); };
   on("#tf-from", function (value) { chooseSource(value); again(); });
   on("#tf-select", function (value) { chooseSelect(value); again(); });
-  on("#tf-aggregate", function (value) { draft.aggregate = value; scheduleFieldPreview(); });
+  on("#tf-aggregate", function (value) { draft.aggregate = value; if (value !== "latest") delete draft.order_by; again(); });
+  on("#tf-order", function (value) { draft.order_by = value; scheduleFieldPreview(); });
   on("#tf-follow", function (value) { if (value) draft.follow_board = true; else delete draft.follow_board; again(); });
   on("#tf-conjunction", function (value) { draft.conjunction = value; scheduleFieldPreview(); });
   if ($("#tf-more")) $("#tf-more").onclick = function () {

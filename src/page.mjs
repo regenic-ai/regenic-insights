@@ -1,3 +1,5 @@
+import { axisLabel, formatClock, formatMeasure, stacksTokens } from "./display.mjs";
+import { WORDS } from "./words.mjs";
 import { tablesCss, tablesHtml, tablesScript } from "./page-tables.mjs";
 
 export function pageHtml() {
@@ -508,32 +510,13 @@ const viewEdits = {};
 const VIEW_FIELDS = ["sort", "sort_dir", "attribute_filters"];
 const LIST_FROZEN_MAX = 5;
 const WITHIN = [["today", "今天"], ["yesterday", "昨天"], ["this_week", "本周"], ["last_7_days", "近 7 天"], ["this_month", "本月"], ["last_month", "上月"], ["last_30_days", "近 30 天"]];
-const MEASURES = [
-  ["run_count", "运行次数", "work_runs", true],
-  ["completed_count", "成功次数", "work_runs", true],
-  ["failed_count", "已失败次数", "work_runs", true],
-  ["failure_rate", "失败率", "work_runs", false],
-  ["uncached_input_tokens", "未缓存输入", "work_runs", false],
-  ["cache_read_tokens", "缓存读", "work_runs", false],
-  ["cache_write_tokens", "缓存写", "work_runs", false],
-  ["output_tokens", "输出 token", "work_runs", false],
-  ["first_response_median", "首次响应中位数", "conversations", false],
-  ["first_response_p90", "首次响应 P90", "conversations", false],
-  ["unanswered_count", "没有回复的会话", "conversations", true],
-  ["unreplied_count", "当前未回复", "conversations", true],
-  ["inbound_count", "入站消息", "messages", true]
-];
-const DATASET_LABEL = { work_runs: "自动化运行", conversations: "会话", messages: "消息" };
-const SCALES = [
-  ["run_count", "completed_count", "failed_count"],
-  ["uncached_input_tokens", "cache_read_tokens", "cache_write_tokens", "output_tokens"],
-  ["first_response_median", "first_response_p90"]
-];
-const DIMS = {
-  work_runs: [["recipe_id", "链路"], ["executor_type", "执行器"], ["trigger_kind", "触发方式"], ["status", "状态"], ["channel", "渠道"]],
-  conversations: [["source", "渠道"]],
-  messages: [["direction", "方向"]]
-};
+let MEASURES = [];
+let DATASET_LABEL = {};
+let SCALES = [];
+let DIMS = {};
+let TOKEN_MEASURES = [];
+let MEASURE_UNITS = {};
+let MEASURE_TONES = {};
 const RANGE_LABEL = { today: "今天", last_7_days: "近 7 天", last_30_days: "近 30 天" };
 const COLORS = ["#3370ff", "#36c2b4", "#ffb340", "#8a6cff", "#f2785c", "#3cb371", "#e8618c", "#9aa3b2"];
 const ROW = 56;
@@ -541,9 +524,16 @@ const GAP = 16;
 const params = new URLSearchParams(location.search);
 const urlRecipe = params.get("recipe_id") || "";
 const localZone = Intl.DateTimeFormat().resolvedOptions().timeZone || "UTC";
+let locale = "zh-CN";
+let TEXT = ${JSON.stringify(WORDS.zh)};
+const WORDS = ${JSON.stringify(WORDS)};
 const $ = function (selector) { return document.querySelector(selector); };
 
 ${tablesScript}
+${axisLabel.toString()}
+${formatClock.toString()}
+${formatMeasure.toString()}
+${stacksTokens.toString()}
 let boards = [];
 let current = null;
 let status = {};
@@ -558,7 +548,7 @@ let toastTimer = null;
 let queryToken = 0;
 
 function meta(measure) { return MEASURES.filter(function (row) { return row[0] === measure; })[0]; }
-function labelOf(measure) { if (COLUMNS[measure]) return COLUMNS[measure].label; const row = meta(measure); return row ? row[1] : measure === LIST_MEASURE ? "会话编排列表" : measure; }
+function labelOf(measure) { if (COLUMNS[measure]) return COLUMNS[measure].label; const row = meta(measure); return row ? row[1] : measure === LIST_MEASURE ? TEXT.orchestration : measure; }
 function sourceLabel(source) { return SOURCE_NAMES[source] || source || "—"; }
 function declaredFields(source) { return FIELD_NAMES[source] || []; }
 function fieldLabel(source, key) {
@@ -587,8 +577,14 @@ function optionLabel(field, value) {
   return option ? option.label : value;
 }
 function withinLabel(within) {
-  const found = WITHIN.filter(function (row) { return row[0] === within; })[0];
-  return found ? found[1] : within;
+  return TEXT[within] || within;
+}
+function choiceLabel(code, noneKey) {
+  if (code === "none") return TEXT[noneKey];
+  return TEXT[code] || code;
+}
+function labeledChoices(rows, noneKey) {
+  return rows.map(function (row) { return [row[0], choiceLabel(row[0], noneKey)]; });
 }
 function edgeText(field, value) {
   if (!value) return "";
@@ -637,7 +633,7 @@ function orderFields(source, fields) {
   });
 }
 async function loadNames() {
-  const results = await Promise.all([api("/api/sources"), api("/api/recipes"), loadTables()]);
+  const results = await Promise.all([api("/api/sources?locale=" + encodeURIComponent(locale)), api("/api/recipes"), loadTables()]);
   const list = Array.isArray(results[0]) ? results[0] : [];
   const sourceNames = {};
   const fieldNames = {};
@@ -671,6 +667,26 @@ function namedSplit(component, data) {
   if (Array.isArray(data.rows) && !component.list_records) named.rows = data.rows.map(rename);
   return named;
 }
+function listModel(component) {
+  if (!component || component.presentation !== "list" || component.table !== "conversations" || !Array.isArray(component.columns)) return component;
+  const fieldToBase = { channel: "source", item_status: "item_status", latest_run_status: "run", last_activity_at: "last_activity", latest_run_result: "result" };
+  const base = [];
+  const fields = [];
+  component.columns.forEach(function (id) {
+    if (id === "latest_run_at") return;
+    if (fieldToBase[id]) base.push(fieldToBase[id]);
+    else fields.push(id);
+  });
+  const sortMap = { last_activity_at: "last_activity", latest_run_at: "last_run", display_name: "title", channel: "source" };
+  return Object.assign({}, component, {
+    dataset: "conversations",
+    measure: LIST_MEASURE,
+    base_columns: base,
+    table_fields: fields,
+    sort: sortMap[component.sort] || component.sort,
+    in_range: component.time_field === "last_activity_at" || component.in_range === true
+  });
+}
 function listScope(component) {
   return (component && component.source) || (current && current.filter && current.filter.channel) || "";
 }
@@ -690,13 +706,14 @@ function resetListPages() {
   });
 }
 function listHeading(component) {
+  if (component.table && component.table !== "conversations") return component.title || TEXT.recordList;
   const channel = listScope(component);
-  return channel ? sourceLabel(channel) : "全部渠道";
+  return channel ? sourceLabel(channel) : TEXT.allChannels;
 }
 function badge(map, status, empty) {
   if (!status) return '<span class="badge none">' + esc(empty) + "</span>";
   const known = map[status] || [status, ""];
-  return '<span class="badge ' + known[1] + '"><i></i>' + esc(known[0]) + "</span>";
+  return '<span class="badge ' + known[1] + '"><i></i>' + esc(TEXT[status] || known[0]) + "</span>";
 }
 function datasetOf(measure) { const row = meta(measure); return row ? row[2] : "work_runs"; }
 function scaleOf(measure) {
@@ -718,32 +735,11 @@ function dimLabel(dataset, split) {
 }
 function esc(value) { return String(value == null ? "" : value).replace(/[&<>"']/g, function (ch) { return ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" })[ch]; }); }
 function fmt(measure, value, style, unit) {
-  if (style === "empty" || value == null) return "—";
   if (COLUMNS[measure]) return formatNumber(value, COLUMNS[measure].format);
-  if (measure === "failure_rate") return (Math.round(value * 1000) / 10) + "%";
-  if (String(measure).indexOf("response") >= 0) {
-    const seconds = Math.round(value / 1000);
-    if (seconds < 90) return seconds + " 秒";
-    const minutes = Math.round(seconds / 60);
-    if (minutes < 90) return minutes + " 分钟";
-    return (Math.round(minutes / 6) / 10) + " 小时";
-  }
-  return Number(value).toLocaleString("zh-CN");
-}
-function axisLabel(label) {
-  const parts = String(label).split("-");
-  if (parts.length === 3 && parts[0].length === 4) return Number(parts[1]) + "/" + Number(parts[2]);
-  if (parts.length === 2 && parts[0].length === 4) return Number(parts[1]) + "月";
-  return String(label);
+  return formatMeasure(value, style, MEASURE_UNITS[measure] || "", locale);
 }
 function clock(iso) {
-  if (!iso) return "";
-  const date = new Date(iso);
-  if (isNaN(date.getTime())) return "";
-  const sameDay = new Date().toDateString() === date.toDateString();
-  return sameDay
-    ? date.toLocaleTimeString("zh-CN", { hour: "2-digit", minute: "2-digit" })
-    : date.toLocaleString("zh-CN", { month: "numeric", day: "numeric", hour: "2-digit", minute: "2-digit" });
+  return formatClock(iso, (current && current.filter && current.filter.timezone) || localZone, new Date(), locale);
 }
 async function api(path, method, body) {
   const response = await fetch(path, {
@@ -753,28 +749,76 @@ async function api(path, method, body) {
   });
   if (response.status === 204) return {};
   const parsed = await response.json().catch(function () { return {}; });
-  if (!response.ok && !parsed.error) parsed.error = "请求失败（" + response.status + "）";
+  if (!response.ok && !parsed.error) parsed.error = TEXT.requestFailed + "（" + response.status + "）";
   return parsed;
 }
 
+function paintCopy() {
+  document.title = TEXT.title;
+  $("#new-board").title = TEXT.newBoardTitle;
+  $("#more").title = TEXT.more;
+  $("#add").innerHTML = ICON.plus + "<span>" + TEXT.add + "</span>";
+  document.querySelectorAll("#preset button").forEach(function (button) {
+    button.textContent = TEXT[button.dataset.preset] || button.textContent;
+  });
+  $("#types").innerHTML = TYPES.map(function (type) {
+    const glyph = type[0] === "number" ? '<span class="n">12</span>' : ICON[type[0]];
+    return '<button type="button" data-type="' + type[0] + '">' + glyph + "<span>" + (TEXT[type[0]] || type[1]) + "</span></button>";
+  }).join("");
+}
 function applyTheme(theme) {
   document.documentElement.dataset.theme = theme && theme.mode === "dark" ? "dark" : "light";
+  const next = theme && theme.locale ? theme.locale : "zh-CN";
+  const changed = next !== locale;
+  locale = next;
+  TEXT = String(locale).toLowerCase().indexOf("en") === 0 ? WORDS.en : WORDS.zh;
+  document.documentElement.lang = String(locale).toLowerCase().indexOf("en") === 0 ? "en" : "zh";
+  paintCopy();
+  if (changed && boards.length) {
+    applyCatalog(null);
+    api("/api/catalog?locale=" + encodeURIComponent(locale)).then(function (catalog) {
+      applyCatalog(catalog);
+      return loadNames();
+    }).then(function () {
+      if (current) paintChrome();
+      query();
+    });
+  }
 }
 if (window.regenic) {
   applyTheme(window.regenic.theme());
   window.regenic.onThemeChange(applyTheme);
+} else {
+  paintCopy();
 }
 
 $("#new-board").innerHTML = ICON.plus;
-$("#add").innerHTML = ICON.plus + "<span>添加组件</span>";
 $("#more").innerHTML = ICON.more;
 document.querySelectorAll("[data-close]").forEach(function (button) { button.innerHTML = button.textContent ? button.textContent : ICON.close; button.onclick = closePanels; });
-$("#types").innerHTML = TYPES.map(function (type) {
-  const glyph = type[0] === "number" ? '<span class="n">12</span>' : ICON[type[0]];
-  return '<button type="button" data-type="' + type[0] + '">' + glyph + "<span>" + type[1] + "</span></button>";
-}).join("");
+
+function applyCatalog(catalog) {
+  if (!catalog) return;
+  MEASURES = (catalog.measures || []).filter(function (item) { return item.available; }).map(function (item) {
+    return [item.measure, item.name, item.dataset, item.additive === true];
+  });
+  DATASET_LABEL = {};
+  DIMS = {};
+  (catalog.datasets || []).forEach(function (dataset) {
+    DATASET_LABEL[dataset.id] = dataset.name || dataset.id;
+    DIMS[dataset.id] = (dataset.dimensions || []).map(function (dim) { return [dim.id || dim, dim.name || dim]; });
+  });
+  SCALES = catalog.scales || [];
+  TOKEN_MEASURES = (catalog.measures || []).filter(function (item) { return item.stack === "tokens"; }).map(function (item) { return item.measure; });
+  MEASURE_UNITS = {};
+  MEASURE_TONES = {};
+  (catalog.measures || []).forEach(function (item) {
+    MEASURE_UNITS[item.measure] = item.unit || "";
+    MEASURE_TONES[item.measure] = item.tone || "";
+  });
+}
 
 async function boot() {
+  applyCatalog(await api("/api/catalog?locale=" + encodeURIComponent(locale)));
   status = await api("/api/status");
   boards = await api("/api/boards");
   if (!Array.isArray(boards)) boards = [];
@@ -789,7 +833,7 @@ async function boot() {
   else paintSync();
   if (status.rebuilding) {
     $("#canvas").innerHTML = '<div class="loading"><strong>正在整理数据</strong><span>' +
-      esc((status.progress || "正在整理数据") + "，完成后显示仪表盘") + "</span></div>";
+      esc((status.progress || TEXT.rebuilding) + "，完成后显示仪表盘") + "</span></div>";
     setTimeout(boot, 1500);
     return;
   }
@@ -799,9 +843,9 @@ async function boot() {
 function paintSync() {
   const node = $("#sync");
   node.className = "sync" + (saveState === "saving" ? " saving" : saveState === "error" ? " error" : "");
-  let text = status.rebuilding ? "正在整理数据" : "已同步 " + clock(status.caught_up_at);
-  if (saveState === "saving") text = "保存中…";
-  if (saveState === "error") text = "保存失败";
+  let text = status.rebuilding ? TEXT.rebuilding : TEXT.synced + " " + clock(status.caught_up_at);
+  if (saveState === "saving") text = TEXT.saving;
+  if (saveState === "error") text = TEXT.saveFailed;
   node.innerHTML = "<i></i>" + esc(text);
 }
 
@@ -858,15 +902,19 @@ const GLOBAL_FILTERS = {
   channel: { label: "渠道", all: "全部渠道", hint: "仪表盘上的组件都只看这个渠道", none: "还没有会话" },
   recipe_id: { label: "链路", all: "全部链路", hint: "运行图表和分页列表只看这条链路", none: "还没有链路" }
 };
+function globalMeta(field) {
+  const meta = GLOBAL_FILTERS[field];
+  return { label: TEXT[field] || meta.label, all: field === "channel" ? TEXT.allChannels : TEXT.allRecipes, hint: meta.hint, none: meta.none };
+}
 function globalOptions(field) {
   if (field === "channel") {
     return Object.keys(SOURCE_COUNTS).sort().map(function (id) {
       const count = SOURCE_COUNTS[id];
-      return { value: id, label: sourceLabel(id), note: count ? count.toLocaleString("zh-CN") + " 个会话" : "" };
+      return { value: id, label: sourceLabel(id), note: count ? count.toLocaleString(locale) + " 个会话" : "" };
     });
   }
   return RECIPES.map(function (recipe) {
-    const runs = recipe.runs ? recipe.runs.toLocaleString("zh-CN") + " 次运行" : "";
+    const runs = recipe.runs ? recipe.runs.toLocaleString(locale) + " 次运行" : "";
     const state = recipe.deleted ? "已删除" : !recipe.enabled ? "已停用" : "";
     return { value: recipe.recipe_id, label: recipe.name, note: [state, runs].filter(Boolean).join(" · ") };
   });
@@ -874,10 +922,10 @@ function globalOptions(field) {
 function paintGlobalFilters() {
   document.querySelectorAll("[data-gfilter]").forEach(function (node) {
     const field = node.dataset.gfilter;
-    const meta = GLOBAL_FILTERS[field];
+    const meta = globalMeta(field);
     const value = (current && current.filter[field]) || "";
     const found = globalOptions(field).filter(function (option) { return option.value === value; })[0];
-    const text = !value ? "全部" : found ? found.label : value;
+    const text = !value ? meta.all : found ? found.label : value;
     node.classList.toggle("on", Boolean(value) && Boolean(found));
     node.classList.toggle("missing", Boolean(value) && !found);
     node.title = !value ? meta.hint : found ? meta.label + "：" + found.label : "这个" + meta.label + "已经没有数据，清除后看全部";
@@ -894,7 +942,7 @@ function setGlobalFilter(field, value) {
   query();
 }
 async function openGlobalPopover(button, field) {
-  const meta = GLOBAL_FILTERS[field];
+  const meta = globalMeta(field);
   const pop = document.createElement("div");
   pop.className = "apop gpop";
   pop.dataset.field = field;
@@ -1066,7 +1114,7 @@ function render(result, tickets) {
   const canvas = $("#canvas");
   canvas.innerHTML = "";
   if (!current.components.length) {
-    canvas.innerHTML = '<div class="empty-board"><h2>从一个图表开始</h2><p>选一个图形和指标，放到这个仪表盘上。</p><button class="btn primary" type="button" id="empty-add">' + ICON.plus + "<span>添加组件</span></button></div>";
+    canvas.innerHTML = '<div class="empty-board"><h2>' + TEXT.emptyBoard + "</h2><p>" + TEXT.emptyBoardHint + '</p><button class="btn primary" type="button" id="empty-add">' + ICON.plus + "<span>" + TEXT.add + "</span></button></div>";
     $("#empty-add").onclick = function () { openDrawer(null); };
     return;
   }
@@ -1108,28 +1156,34 @@ function cardHtml(component, data, withTools) {
   const list = component.presentation === "list"
     ? (conditions ? '<span class="conds" title="' + esc(conditions) + '">' + esc(conditions) + "</span>" : "") +
       (withTools ? '<span class="vstate" hidden></span>' : "") +
-      (withTools ? '<input class="lsearch" type="search" placeholder="搜索会话" value="' + esc(listKeywords[listKey(component.id)] || "") + '">' : "")
+      (withTools ? '<input class="lsearch" type="search" placeholder="' + TEXT.searchConversations + '" value="' + esc(listKeywords[listKey(component.id)] || "") + '">' : "")
     : "";
   const heading = component.presentation === "list" ? listHeading(component) : (component.title || autoTitle(component));
   const filterRow = component.presentation === "list" && withTools ? attributeFilterBar(component) : "";
   const compact = component.presentation === "number";
-  const tip = compact && data.note ? '<span class="tip" tabindex="0" role="img" aria-label="' + esc(data.note) + '">' + ICON.info + "</span>" : "";
+  const tip = compact && data.note ? '<span class="tip" tabindex="0" role="img" aria-label="' + esc(showNote(data.note)) + '">' + ICON.info + "</span>" : "";
   return '<header class="head"><h3>' + esc(heading) + "</h3>" + tip + list + tools + "</header>" + filterRow +
     '<div class="body">' + chartHtml(chartView(component, data, withTools), namedSplit(component, data)) + "</div>" +
-    (data.note && !compact ? '<p class="note">' + ICON.info + "<span>" + esc(data.note) + "</span></p>" : "") +
+    (data.note && !compact ? '<p class="note">' + ICON.info + "<span>" + esc(showNote(data.note)) + "</span></p>" : "") +
     (withTools ? '<span class="resize" title="拖动调整大小"></span>' : "");
 }
 
+function showNote(note) {
+  return String(note || "")
+    .split(WORDS.zh.failedNote).join(TEXT.failedNote)
+    .split(WORDS.zh.noTimeFilter).join(TEXT.noTimeFilter)
+    .split(WORDS.zh.unpricedNote).join(TEXT.unpricedNote);
+}
 function blank(text) { return '<div class="blank">' + ICON.bar + "<span>" + esc(text) + "</span></div>"; }
 
 function chartHtml(component, data) {
-  if (data.loading) return blank("加载中…");
+  if (data.loading) return blank(TEXT.loading);
   if (data.error) return blank(data.error);
   if (component.presentation === "number") {
     const value = data.style === "zero" ? 0 : data.value;
     const muted = data.style === "empty" || data.style === "zero" || value == null;
     const range = current.filter.range || {};
-    const caption = component.measure === "unreplied_count" ? "当前" : component.table && !timeOf(component) ? "全部时间" : (RANGE_LABEL[range.preset] || "所选时间");
+    const caption = component.measure === "unreplied_count" ? TEXT.now : component.table && !timeOf(component) ? TEXT.allTime : (TEXT[range.preset] || TEXT.chosenTime);
     return '<button type="button" class="metric-btn" data-key="all"><span class="metric' + (muted ? " muted" : "") + '">' + esc(fmt(component.measure, value, data.style, data.unit)) + '</span><span class="caption">' + esc(caption) + "</span></button>";
   }
   if (component.presentation === "pie") return donutHtml(component, data.buckets || []);
@@ -1137,7 +1191,7 @@ function chartHtml(component, data) {
   if (component.presentation === "list") return listHtml(component, data);
   if (data.series) return lineHtml(component, data.series);
   if (data.buckets) return barsHtml(component, data.buckets);
-  return blank("没有可显示的数据");
+  return blank(TEXT.noDisplay);
 }
 
 /** The solid line marks zero: the bottom of the chart, or the height in percent given for a chart that goes below it. */
@@ -1150,7 +1204,7 @@ function gridlines(zero) {
 function xaxis(labels, even) {
   const step = Math.max(1, Math.ceil(labels.length / 10));
   return '<div class="xaxis' + (even ? " even" : "") + '">' + labels.map(function (label, index) {
-    return "<span>" + (index % step === 0 ? esc(axisLabel(label)) : "") + "</span>";
+    return "<span>" + (index % step === 0 ? esc(axisLabel(label, locale)) : "") + "</span>";
   }).join("") + "</div>";
 }
 
@@ -1160,7 +1214,7 @@ function barsHtml(component, buckets) {
   const empty = max === 0;
   const showValues = !empty && buckets.length <= 14;
   const cols = buckets.map(function (bucket) {
-    const cls = component.measure === "failed_count" || bucket.value < 0 ? "b bad" : "b";
+    const cls = MEASURE_TONES[component.measure] === "bad" || bucket.value < 0 ? "b bad" : "b";
     const height = empty || bucket.value == null ? 0 : Math.max(2, (Math.abs(bucket.value) / max) * 86);
     const value = fmt(component.measure, bucket.value, bucket.style, bucket.unit);
     return '<button type="button" class="col" data-key="' + esc(bucket.key) + '" title="' + esc(bucket.label + "：" + value) + '">' +
@@ -1169,20 +1223,13 @@ function barsHtml(component, buckets) {
   }).join("");
   return '<div class="chart"><div class="plot">' + gridlines() + '<div class="cols">' + cols + "</div></div>" +
     xaxis(buckets.map(function (bucket) { return bucket.label; })) +
-    (empty ? '<div class="nodata"><span>这段时间没有数据</span></div>' : "") + "</div>";
-}
-
-const TOKEN_MEASURES = ["uncached_input_tokens", "cache_read_tokens", "cache_write_tokens", "output_tokens"];
-
-function stacksTokens(buckets) {
-  const names = (buckets[0] && buckets[0].series) || [];
-  return names.length > 1 && names.every(function (item) { return TOKEN_MEASURES.indexOf(item.key) >= 0; });
+    (empty ? '<div class="nodata"><span>' + TEXT.emptyData + '</span></div>' : "") + "</div>";
 }
 
 function groupedBarsHtml(buckets, component) {
   // A stack shows parts of one total, so values below zero are drawn side by side instead.
   const belowZero = buckets.some(function (bucket) { return (bucket.series || []).some(function (item) { return item.value < 0; }); });
-  const stacked = (component.stacked || stacksTokens(buckets)) && !belowZero;
+  const stacked = (component.stacked || stacksTokens(buckets, TOKEN_MEASURES)) && !belowZero;
   const totalMeasure = component.stacked ? component.id + ":g0" : "output_tokens";
   const totalOf = function (bucket) {
     let sum = null;
@@ -1203,13 +1250,13 @@ function groupedBarsHtml(buckets, component) {
   const showValues = !empty && buckets.length * (stacked ? 1 : names.length) <= 16;
   const legend = '<div class="series-legend">' + names.map(function (item, index) {
     return '<span><i class="dot" style="background:' + COLORS[index % COLORS.length] + '"></i>' + esc(labelOf(item.key)) + "</span>";
-  }).join("") + (stacked ? '<span class="soft">柱高是合计</span>' : "") + "</div>";
+  }).join("") + (stacked ? '<span class="soft">' + TEXT.stackedTotal + "</span>" : "") + "</div>";
   const cols = buckets.map(function (bucket) {
     if (stacked) {
       const total = totalOf(bucket);
       const tip = (bucket.series || []).map(function (item) {
         return labelOf(item.key) + "：" + fmt(item.key, item.value, item.style, item.unit);
-      }).concat(["合计：" + fmt(totalMeasure, total)]).join("\\n");
+      }).concat([TEXT.total + ": " + fmt(totalMeasure, total)]).join("\\n");
       const height = empty || !total ? 0 : Math.max(2, (total / max) * 86);
       const parts = (bucket.series || []).map(function (item, index) {
         if (!item.value) return "";
@@ -1230,7 +1277,7 @@ function groupedBarsHtml(buckets, component) {
   }).join("");
   return legend + '<div class="chart"><div class="plot">' + gridlines() + '<div class="cols">' + cols + "</div></div>" +
     xaxis(buckets.map(function (bucket) { return bucket.label; })) +
-    (empty ? '<div class="nodata"><span>这段时间没有数据</span></div>' : "") + "</div>";
+    (empty ? '<div class="nodata"><span>' + TEXT.emptyData + '</span></div>' : "") + "</div>";
 }
 
 function lineHtml(component, series) {
@@ -1296,14 +1343,14 @@ function lineHtml(component, series) {
     (empty ? "" : '<svg class="lines" viewBox="0 0 100 100" preserveAspectRatio="none">' + shapes + "</svg>") +
     hits + "</div>" +
     xaxis(first.map(function (point) { return point.label; }), true) +
-    (empty ? '<div class="nodata"><span>这段时间没有数据</span></div>' : "") + "</div>";
+    (empty ? '<div class="nodata"><span>' + TEXT.emptyData + '</span></div>' : "") + "</div>";
 }
 
 function donutHtml(component, buckets) {
   // A slice is a share of the total, which a value below zero cannot be.
   if (buckets.some(function (bucket) { return bucket.value < 0; })) return blank("饼图不能显示负数，请改用柱状图或表格");
   const total = buckets.reduce(function (sum, bucket) { return sum + (bucket.value || 0); }, 0);
-  if (!total) return blank("这段时间没有数据");
+  if (!total) return blank(TEXT.emptyData);
   let cursor = 0;
   const stops = buckets.map(function (bucket, index) {
     const start = cursor;
@@ -1314,7 +1361,7 @@ function donutHtml(component, buckets) {
     const pct = Math.round(((bucket.value || 0) / total) * 1000) / 10;
     return '<button type="button" data-key="' + esc(bucket.key) + '"><i class="dot" style="background:' + COLORS[index % COLORS.length] + '"></i><span class="lbl">' + esc(bucket.label) + '</span><span class="pct">' + pct + "%</span><b>" + esc(fmt(component.measure, bucket.value, bucket.style, bucket.unit)) + "</b></button>";
   }).join("");
-  return '<div class="donut-wrap"><div class="donut" style="background:conic-gradient(' + stops + ')"><div class="hole"><b>' + esc(fmt(component.measure, total)) + '</b><span>合计</span></div></div><div class="legend">' + legend + "</div></div>";
+  return '<div class="donut-wrap"><div class="donut" style="background:conic-gradient(' + stops + ')"><div class="hole"><b>' + esc(fmt(component.measure, total)) + '</b><span>' + TEXT.total + '</span></div></div><div class="legend">' + legend + '</div></div>';
 }
 
 function textWidth(text) {
@@ -1322,7 +1369,7 @@ function textWidth(text) {
 }
 function tableHtml(component, data) {
   const rows = data.rows || [];
-  if (!rows.length) return blank(component.measure === "unreplied_count" ? "现在没有未回复的会话" : "这段时间没有数据");
+  if (!rows.length) return blank(component.measure === "unreplied_count" ? TEXT.noUnreplied : TEXT.emptyData);
   const measures = [component.measure].concat(component.measures || []);
   const max = data.most == null ? Math.max.apply(null, [0].concat(rows.map(function (row) { return row.value || 0; }))) : data.most;
   const offset = data.offset || 0;
@@ -1336,7 +1383,7 @@ function tableHtml(component, data) {
   const cols = (offset + rows.length > 999 ? "34px" : "22px") + " minmax(0, 1fr) " + widths.map(function (width) { return width + "px"; }).join(" ");
   const least = "min-width:" + widths.reduce(function (sum, width) { return sum + width + 10; }, measures.length > 4 ? 218 : 128) + "px";
   const heads = measures.map(function (measure) { return '<span class="val">' + esc(labelOf(measure)) + "</span>"; }).join("");
-  return '<div class="table"><div class="thead" style="grid-template-columns:' + cols + ";" + least + '"><span>#</span><span>' + esc(component.table ? component.group_label : component.list_records ? "记录" : dimLabel(component.dataset, component.split)) + "</span>" + heads + '</div><div class="tbody" style="' + least + '">' +
+  return '<div class="table"><div class="thead" style="grid-template-columns:' + cols + ";" + least + '"><span>#</span><span>' + esc(component.table ? component.group_label : component.list_records ? TEXT.records : dimLabel(component.dataset, component.split)) + "</span>" + heads + '</div><div class="tbody" style="' + least + '">' +
     rows.map(function (row, index) {
       const fill = showFill && row.value ? '<i class="fill" style="width:' + ((row.value / max) * 100) + '%"></i>' : "";
       const cells = measures.map(function (measure) {
@@ -1352,16 +1399,16 @@ function tableHtml(component, data) {
         '</span><button type="button" class="lbl" data-key="' + esc(row.key) + '" data-target="' + esc(row.target || "") +
         '" data-id="' + esc(row.record_id || "") + '" data-thread="' + esc(row.thread_id || "") + '">' + esc(row.label) +
         "</button>" + cells + fill + "</div>";
-    }).join("") + "</div>" + (data.total > data.limit ? pagerHtml(data, "行", "") : "") + "</div>";
+    }).join("") + "</div>" + (data.total > data.limit ? pagerHtml(data, TEXT.rows, "") : "") + "</div>";
 }
 function pagerHtml(data, unit, sizes) {
   const offset = data.offset || 0;
   const pages = Math.max(1, Math.ceil(data.total / data.limit));
-  return '<div class="pager"><span class="num"><b>' + (offset + 1) + "–" + Math.min(offset + data.limit, data.total) + "</b> · 共 " + data.total.toLocaleString("zh-CN") + " " + unit + "</span>" +
+  return '<div class="pager"><span class="num"><b>' + (offset + 1) + "–" + Math.min(offset + data.limit, data.total) + "</b> · " + TEXT.total + " " + data.total.toLocaleString(locale) + " " + unit + "</span>" +
     '<div class="grow"></div>' + sizes +
     '<span class="num">' + (Math.floor(offset / data.limit) + 1) + " / " + pages + "</span>" +
-    '<button type="button" data-page="' + (offset - data.limit) + '" title="上一页"' + (offset <= 0 ? " disabled" : "") + ">" + ICON.prev + "</button>" +
-    '<button type="button" data-page="' + (offset + data.limit) + '" title="下一页"' + (offset + data.limit >= data.total ? " disabled" : "") + ">" + ICON.next + "</button></div>";
+    '<button type="button" data-page="' + (offset - data.limit) + '" title="' + TEXT.prevPage + '"' + (offset <= 0 ? " disabled" : "") + ">" + ICON.prev + "</button>" +
+    '<button type="button" data-page="' + (offset + data.limit) + '" title="' + TEXT.nextPage + '"' + (offset + data.limit >= data.total ? " disabled" : "") + ">" + ICON.next + "</button></div>";
 }
 
 function softCell(text) {
@@ -1370,13 +1417,14 @@ function softCell(text) {
 
 const LIST_BASE = [
   ["source", "渠道", "96px", function (row) { return softCell(sourceLabel(row.source)); }],
-  ["item_status", "编排状态", "88px", function (row) { return "<span>" + badge(ITEM_STATUS, row.item_status, "未编排") + "</span>"; }],
+  ["item_status", "编排状态", "88px", function (row) { return "<span>" + badge(ITEM_STATUS, row.item_status, TEXT.noneItem) + "</span>"; }],
   ["run", "最近运行", "148px", function (row) {
     return '<span class="run-cell">' + badge(RUN_STATUS, row.run_status, "—") + (row.run_at ? "<time>" + esc(clock(row.run_at)) + "</time>" : "") + "</span>";
   }],
   ["last_activity", "最近活动", "104px", function (row) { return "<time>" + esc(clock(row.last_activity_at)) + "</time>"; }],
   ["result", "执行结果", "220px", function (row) { return softCell(row.result_summary); }]
 ];
+function baseLabel(id) { return TEXT["col_" + id] || id; }
 const COLUMN_SORT = {
   source: "source",
   item_status: "item_status",
@@ -1384,7 +1432,7 @@ const COLUMN_SORT = {
   last_activity: "last_activity"
 };
 const SORTS_DESC = ["last_activity", "last_run"];
-function sortOf(component) { return component.sort || "last_activity"; }
+function sortOf(component) { component = listModel(component); return component.sort || "last_activity"; }
 function naturalDir(sort) { return SORTS_DESC.indexOf(sort) >= 0 || sort.indexOf("field:") === 0 ? "desc" : "asc"; }
 function sortDirOf(component) {
   return component.sort_dir === "asc" || component.sort_dir === "desc" ? component.sort_dir : naturalDir(sortOf(component));
@@ -1410,10 +1458,12 @@ function headCell(component, id, sort, label, numeric, index) {
 }
 
 function shownBase(component) {
+  component = listModel(component);
   return Array.isArray(component.base_columns) ? component.base_columns : LIST_BASE.map(function (column) { return column[0]; });
 }
 
 function listColumns(component, data) {
+  component = listModel(component);
   const oneChannel = Boolean(listScope(component));
   const shown = shownBase(component);
   const present = {};
@@ -1433,7 +1483,7 @@ function listColumns(component, data) {
     if (column[0] === "source" && oneChannel) return false;
     return shown.indexOf(column[0]) >= 0;
   }).map(function (column) {
-    return { key: column[0], id: column[0], label: column[1], width: columnWidth(component, column[0], column[2]), sort: COLUMN_SORT[column[0]] || "", cell: column[3] };
+    return { key: column[0], id: column[0], label: baseLabel(column[0]), width: columnWidth(component, column[0], column[2]), sort: COLUMN_SORT[column[0]] || "", cell: column[3] };
   });
   const source = base.filter(function (column) { return column.key === "source"; });
   const rest = base.filter(function (column) { return column.key !== "source"; });
@@ -1458,35 +1508,55 @@ function listColumns(component, data) {
 }
 
 function listHtml(component, data) {
+  if (component.table && component.table !== "conversations") return recordListHtml(component, data);
+  component = listModel(component);
   const oneChannel = Boolean(listScope(component));
   const columns = listColumns(component, data);
   const rows = data.rows || [];
-  if (!data.total) return blank("没有符合条件的会话");
+  if (!data.total) return blank(TEXT.emptyConversations);
   const template = "grid-template-columns:" + [columnWidth(component, "title", "260px")].concat(columns.map(function (column) { return column.width; })).join(" ");
   const head = columns.map(function (column, index) {
     return headCell(component, column.id, column.sort, column.label, column.numeric, index + 1);
   }).join("");
-  return '<div class="list' + (oneChannel ? " is-one" : "") + '"><div class="lscroll"><div class="lhead" style="' + template + '">' + headCell(component, "title", "title", "会话", false, 0) +
+  return '<div class="list' + (oneChannel ? " is-one" : "") + '"><div class="lscroll"><div class="lhead" style="' + template + '">' + headCell(component, "title", "title", TEXT.conversation, false, 0) +
     head + '</div><div class="lbody">' +
     rows.map(function (row) {
       return '<button type="button" class="lrow" style="' + template + '" data-key="' + esc(row.key) + '" data-target="thread" data-id="' + esc(row.record_id) + '" title="' + esc(row.label) + '">' +
-        '<span class="name">' + (row.unreplied ? '<i title="未回复"></i>' : "") + esc(row.label) + "</span>" +
+        '<span class="name">' + (row.unreplied ? '<i title="' + TEXT.unreplied + '"></i>' : "") + esc(row.label) + "</span>" +
         columns.map(function (column) { return column.cell(row); }).join("") + "</button>";
     }).join("") + "</div></div>" +
-    pagerHtml(data, "条", '<label class="psize">每页<select data-page-size>' + [10, 20, 50, 100].map(function (size) {
+    pagerHtml(data, TEXT.items, '<label class="psize">' + TEXT.pageSize + '<select data-page-size>' + [10, 20, 50, 100].map(function (size) {
       return '<option value="' + size + '"' + (size === data.limit ? " selected" : "") + ">" + size + "</option>";
-    }).join("") + "</select>条</label>") + "</div>";
+    }).join("") + "</select>" + TEXT.items + "</label>") + "</div>";
 }
 
+function recordListHtml(component, data) {
+  const columns = data.columns || [];
+  const rows = data.rows || [];
+  if (!data.total) return blank(TEXT.emptyRecords);
+  const template = "grid-template-columns:" + ["220px"].concat(columns.map(function () { return "140px"; })).join(" ");
+  return '<div class="list"><div class="lscroll"><div class="lhead" style="' + template + '"><span>' + TEXT.records + "</span>" +
+    columns.map(function (column) { return "<span>" + esc(column.name) + "</span>"; }).join("") +
+    '</div><div class="lbody">' + rows.map(function (row) {
+      return '<button type="button" class="lrow" style="' + template + '" data-key="' + esc(row.key) + '" data-target="' + esc(row.target || "") + '" data-id="' + esc(row.record_id || "") + '"' + (row.thread_id ? ' data-thread="' + esc(row.thread_id) + '"' : "") + ">" +
+        '<span class="name">' + esc(row.label) + "</span>" +
+        columns.map(function (column) {
+          const cell = (row.cells || {})[column.id];
+          const text = cell && cell.error ? cell.error : cell && cell.number != null ? String(cell.number) : cell && cell.text ? cell.text : "";
+          return '<span class="soft" title="' + esc(text) + '">' + esc(text) + "</span>";
+        }).join("") + "</button>";
+    }).join("") + "</div></div>" + pagerHtml(data, TEXT.items, "") + "</div>";
+}
 function listConditions(component) {
+  component = listModel(component);
   const parts = [];
-  const pick = function (table, values, prefix) {
-    return table.filter(function (row) { return (values || []).indexOf(row[0]) >= 0; }).map(function (row) { return prefix + row[1]; });
+  const pick = function (table, values, prefix, noneKey) {
+    return table.filter(function (row) { return (values || []).indexOf(row[0]) >= 0; }).map(function (row) { return prefix + choiceLabel(row[0], noneKey); });
   };
-  parts.push.apply(parts, pick(ITEM_FILTERS, component.item_statuses, ""));
-  parts.push.apply(parts, pick(RUN_FILTERS, component.run_statuses, "运行"));
-  if (component.unreplied_only) parts.push("未回复");
-  if (component.in_range) parts.push("所选时间内有活动");
+  parts.push.apply(parts, pick(ITEM_FILTERS, component.item_statuses, "", "noneItem"));
+  parts.push.apply(parts, pick(RUN_FILTERS, component.run_statuses, TEXT.runPrefix, "noneRun"));
+  if (component.unreplied_only) parts.push(TEXT.unreplied);
+  if (component.in_range) parts.push(TEXT.inRange);
   return parts.join(" · ");
 }
 
@@ -1569,18 +1639,42 @@ function closeFilterPopovers() {
   document.querySelectorAll(".apop").forEach(function (node) { node.remove(); });
   document.querySelectorAll(".afilter.open, .hcell.open, .gfilter.open").forEach(function (node) { node.classList.remove("open"); });
 }
+function boardZone() {
+  return (current && current.filter && current.filter.timezone) || localZone;
+}
+function zoneParts(date, timeZone) {
+  const parts = {};
+  new Intl.DateTimeFormat("en-CA", {
+    timeZone: timeZone,
+    year: "numeric",
+    month: "2-digit",
+    day: "2-digit",
+    hour: "2-digit",
+    minute: "2-digit",
+    hourCycle: "h23"
+  }).formatToParts(date).forEach(function (part) { parts[part.type] = part.value; });
+  return parts;
+}
 function utcStamp(localValue) {
   if (!localValue) return "";
-  const date = new Date(localValue);
-  if (isNaN(date.getTime())) return "";
-  return date.toISOString().replace(/\\.\\d{3}Z$/, "Z");
+  const match = /^(\\d{4})-(\\d{2})-(\\d{2})T(\\d{2}):(\\d{2})$/.exec(localValue);
+  if (!match) return "";
+  const zone = boardZone();
+  const wanted = Date.UTC(+match[1], +match[2] - 1, +match[3], +match[4], +match[5]);
+  let guess = wanted;
+  for (let step = 0; step < 3; step += 1) {
+    const parts = zoneParts(new Date(guess), zone);
+    const seen = Date.UTC(+parts.year, +parts.month - 1, +parts.day, +parts.hour, +parts.minute);
+    guess += wanted - seen;
+  }
+  return new Date(guess).toISOString().replace(/\\.\\d{3}Z$/, "Z");
 }
 function localStamp(value) {
   if (!value) return "";
   const date = new Date(value);
   if (isNaN(date.getTime())) return "";
-  const pad = function (number) { return (number < 10 ? "0" : "") + number; };
-  return date.getFullYear() + "-" + pad(date.getMonth() + 1) + "-" + pad(date.getDate()) + "T" + pad(date.getHours()) + ":" + pad(date.getMinutes());
+  const parts = zoneParts(date, boardZone());
+  return parts.year + "-" + parts.month + "-" + parts.day + "T" + parts.hour + ":" + parts.minute;
 }
 function bindAttributeFilters(card, component) {
   const reset = card.querySelector("[data-areset]");
@@ -1711,12 +1805,12 @@ function paintAttributePopover(pop, card, component, key) {
     const from = local ? localStamp(filter.from) : (filter.from || "");
     const to = local ? localStamp(filter.to) : (filter.to || "");
     paint('<div class="quick">' + WITHIN.map(function (row) {
-        return '<button type="button" data-within="' + row[0] + '"' + (filter.within === row[0] ? ' class="on"' : "") + ">" + row[1] + "</button>";
+        return '<button type="button" data-within="' + row[0] + '"' + (filter.within === row[0] ? ' class="on"' : "") + ">" + (TEXT[row[0]] || row[1]) + "</button>";
       }).join("") + "</div>" +
       '<div class="range">' +
       '<label>从<input class="pfield" type="' + kind + '" data-edge="from" value="' + esc(from) + '"></label>' +
       '<label>到<input class="pfield" type="' + kind + '" data-edge="to" value="' + esc(to) + '"></label></div>',
-      local ? "自定义按本机时区，两端都含" : "自定义时两端都含");
+      local ? "自定义按仪表盘时区，两端都含" : "自定义时两端都含");
     const markWithin = function (within) {
       pop.querySelectorAll("[data-within]").forEach(function (button) { button.classList.toggle("on", button.dataset.within === within); });
     };
@@ -2185,9 +2279,9 @@ function openDrawer(component) {
   // Generated titles used to be saved as if they had been typed.
   if (draftComponent.table && draftComponent.title === autoTitle(draftComponent)) draftComponent.title = "";
   sources = null;
-  $("#drawer-title").textContent = creating ? "添加组件" : "编辑组件";
+  $("#drawer-title").textContent = creating ? TEXT.add : TEXT.edit;
   $("#d-delete").hidden = creating;
-  $("#d-apply").textContent = creating ? "添加到仪表盘" : "完成";
+  $("#d-apply").textContent = creating ? TEXT.addToBoard : TEXT.doneAction;
   paintDrawer();
   openPanel("#drawer");
 }
@@ -2197,11 +2291,20 @@ function paintDrawer() {
     button.classList.toggle("on", button.dataset.type === type);
     button.onclick = function () {
       draftComponent.presentation = button.dataset.type;
+      if (button.dataset.type === "list") {
+        if (!draftComponent.table) draftComponent.table = "conversations";
+        if (!draftComponent.columns) {
+          draftComponent.columns = draftComponent.table === "conversations"
+            ? ["channel", "item_status", "latest_run_status", "latest_run_at", "run_count", "completed_count", "failed_count", "uncached_input_tokens", "cache_read_tokens", "cache_write_tokens", "output_tokens", "last_activity_at", "latest_run_result"]
+            : [];
+        }
+        if (draftComponent.table === "conversations") draftComponent.time_field = "";
+      }
       sanitize(draftComponent);
       paintDrawer();
     };
   });
-  const fromTable = Boolean(draftComponent.table);
+  const fromTable = Boolean(draftComponent.table) && draftComponent.presentation !== "list";
   document.querySelectorAll("#d-origin button").forEach(function (button) {
     button.classList.toggle("on", (button.dataset.v === "table") === fromTable);
     button.onclick = function () {
@@ -2217,7 +2320,7 @@ function paintDrawer() {
       paintDrawer();
     };
   });
-  document.querySelector('#types [data-type="list"]').hidden = fromTable;
+  document.querySelector('#types [data-type="list"]').hidden = false;
   $("#f-table").hidden = !fromTable;
   if (fromTable) {
     ["measure", "mode", "split", "grain", "list", "lsource", "lfields", "lsort", "lrange", "litem", "lrun"].forEach(function (name) { $("#f-" + name).hidden = true; });
@@ -2271,8 +2374,8 @@ function paintDrawer() {
   if (type === "line" && (draftComponent.measures || []).length) $("#f-split").hidden = true;
   if (isList) {
     paintSources();
-    paintPills("#d-litem", ITEM_FILTERS, "item_statuses");
-    paintPills("#d-lrun", RUN_FILTERS, "run_statuses");
+    paintPills("#d-litem", labeledChoices(ITEM_FILTERS, "noneItem"), "item_statuses");
+    paintPills("#d-lrun", labeledChoices(RUN_FILTERS, "noneRun"), "run_statuses");
     $("#d-lrange").checked = draftComponent.in_range === true;
     $("#d-lunreplied").checked = draftComponent.unreplied_only === true;
     paintFields();
@@ -2288,6 +2391,19 @@ function paintDrawer() {
 }
 function sanitize(component) {
   if (component.table) return sanitizeTable(component);
+  if (component.presentation === "list" && component.table && component.table !== "conversations") {
+    component.columns = (component.columns || []).filter(function (id, index, all) { return typeof id === "string" && id && all.indexOf(id) === index; }).slice(0, 20);
+    if (!component.sort) delete component.sort;
+    delete component.dataset; delete component.measure; delete component.split; delete component.grain; delete component.list_records; delete component.measures;
+    return;
+  }
+  if (component.presentation === "list" && component.table === "conversations") {
+    const view = listModel(component);
+    component.base_columns = view.base_columns;
+    component.table_fields = view.table_fields;
+    component.sort = view.sort;
+    if (view.in_range) component.in_range = true;
+  }
   if (component.presentation === "list") {
     component.dataset = "conversations";
     component.measure = LIST_MEASURE;
@@ -2356,6 +2472,22 @@ function sanitize(component) {
     } else {
       delete component.frozen_columns;
       delete component.frozen_columns_rev;
+    }
+    if (component.table === "conversations") {
+      const base = Array.isArray(component.base_columns) ? component.base_columns : LIST_BASE.map(function (column) { return column[0]; });
+      const fieldToBase = { source: "channel", item_status: "item_status", run: "latest_run_status", last_activity: "last_activity_at", result: "latest_run_result" };
+      const columns = [];
+      base.forEach(function (key) {
+        if (key === "run") columns.push("latest_run_status", "latest_run_at");
+        else if (fieldToBase[key]) columns.push(fieldToBase[key]);
+      });
+      (component.table_fields || []).forEach(function (id) { if (columns.indexOf(id) < 0) columns.push(id); });
+      const tail = ["last_activity_at", "latest_run_result"].filter(function (id) { return columns.indexOf(id) >= 0; });
+      component.columns = columns.filter(function (id) { return tail.indexOf(id) < 0; }).concat(tail);
+      const sortMap = { last_activity: "last_activity_at", last_run: "latest_run_at", title: "display_name", source: "channel" };
+      component.sort = sortMap[component.sort] || component.sort;
+      component.time_field = component.in_range ? "last_activity_at" : "";
+      delete component.dataset; delete component.measure; delete component.base_columns; delete component.base_columns_rev; delete component.table_fields; delete component.in_range;
     }
     return;
   }
@@ -2495,7 +2627,7 @@ async function paintSources() {
   const fill = function () {
     const values = (sources || []).slice();
     if (draftComponent.source && values.indexOf(draftComponent.source) < 0) values.push(draftComponent.source);
-    select.innerHTML = '<option value="">全部渠道</option>' + values.map(function (value) {
+    select.innerHTML = '<option value="">' + TEXT.allChannels + "</option>" + values.map(function (value) {
       return '<option value="' + esc(value) + '">' + esc(sourceLabel(value)) + "</option>";
     }).join("");
     select.value = draftComponent.source || "";
@@ -2548,7 +2680,7 @@ async function paintFields() {
     const base = LIST_BASE.filter(function (column) { return !(source && column[0] === "source"); });
     let html = '<div class="group">通用</div>' + base.map(function (column) {
       return '<label class="toggle"><input type="checkbox" data-base="' + column[0] + '"' +
-        (shown.indexOf(column[0]) >= 0 ? " checked" : "") + ">" + esc(column[1]) + "</label>";
+        (shown.indexOf(column[0]) >= 0 ? " checked" : "") + ">" + esc(baseLabel(column[0])) + "</label>";
     }).join("");
     if (source) {
       html += '<div class="group">' + esc(sourceLabel(source)) + "</div>";
@@ -2718,7 +2850,7 @@ $("#d-apply").onclick = function () {
 
 async function openDetail(component, key, seriesKey, label) {
   const body = await api("/api/detail", "POST", Object.assign({ component_id: component.id, key: key, series_key: seriesKey }, draft()));
-  $("#sheet-title").textContent = (component.title || autoTitle(component)) + (key && key !== "all" ? " · " + (label || axisLabel(key === "other" ? "其他" : key)) : "");
+  $("#sheet-title").textContent = (component.title || autoTitle(component)) + (key && key !== "all" ? " · " + (label || axisLabel(key === "other" ? "其他" : key, locale)) : "");
   const items = body.items || [];
   $("#sheet-body").innerHTML = items.length
     ? items.map(function (item) {
@@ -2750,12 +2882,13 @@ function closeMenu() {
 }
 function paintMenu() {
   const items = [
-    '<button type="button" data-m="rename">' + ICON.rename + "重命名</button>",
-    '<button type="button" data-m="copy">' + ICON.copy + "复制仪表盘</button>",
-    '<button type="button" data-m="tables">' + ICON.table + "数据表</button>"
+    '<button type="button" data-m="rename">' + ICON.rename + TEXT.rename + "</button>",
+    '<button type="button" data-m="copy">' + ICON.copy + TEXT.copyBoard + "</button>",
+    '<button type="button" data-m="tables">' + ICON.table + TEXT.tables + "</button>",
+    '<button type="button" data-m="template">' + ICON.plus + TEXT.fromTemplate + "</button>"
   ];
-  if (current.builtin) items.push('<button type="button" data-m="reset">' + ICON.reset + "恢复默认布局</button>");
-  else items.push('<div class="sep"></div><button type="button" class="danger' + (deleteArmed ? " armed" : "") + '" data-m="delete">' + ICON.trash + (deleteArmed ? "再点一次确认删除" : "删除仪表盘") + "</button>");
+  if (current.builtin) items.push('<button type="button" data-m="reset">' + ICON.reset + TEXT.resetLayout + "</button>");
+  else items.push('<div class="sep"></div><button type="button" class="danger' + (deleteArmed ? " armed" : "") + '" data-m="delete">' + ICON.trash + (deleteArmed ? TEXT.confirmDelete : TEXT.deleteBoard) + "</button>");
   $("#menu").innerHTML = items.join("");
   $("#menu").querySelectorAll("button").forEach(function (button) {
     button.onclick = function (event) { event.stopPropagation(); menuAction(button.dataset.m); };
@@ -2766,6 +2899,37 @@ async function menuAction(action) {
   if (action === "delete" && !deleteArmed) { deleteArmed = true; paintMenu(); return; }
   closeMenu();
   if (action === "tables") return openTables("");
+  if (action === "template") {
+    const templates = await api("/api/templates");
+    if (!Array.isArray(templates) || !templates.length) return;
+    $("#menu").innerHTML = templates.map(function (item) {
+      return '<button type="button" data-template="' + esc(item.id) + '">' + ICON.plus + esc(item.title) + "</button>";
+    }).join("");
+    $("#menu").hidden = false;
+    $("#menu").querySelectorAll("button").forEach(function (button) {
+      button.onclick = async function (event) {
+        event.stopPropagation();
+        closeMenu();
+        const id = "board_" + Date.now().toString(16);
+        const source = await api("/api/templates/" + encodeURIComponent(button.dataset.template));
+        if (source.error) return toast(source.error);
+        const created = await api("/api/boards/" + encodeURIComponent(id), "PUT", {
+          ...source,
+          id: id,
+          title: button.textContent.trim() || source.title,
+          builtin: false,
+          filter: { ...(source.filter || {}), timezone: (source.filter && source.filter.timezone) || localZone }
+        });
+        if (created.error) return toast(created.error);
+        boards.push(created);
+        current = created;
+        paintChrome();
+        query();
+        startRename(id);
+      };
+    });
+    return;
+  }
   if (action === "copy") {
     const copied = await api("/api/boards/" + encodeURIComponent(current.id) + "/copy", "POST");
     if (copied.error) return toast(copied.error);
@@ -2782,7 +2946,7 @@ async function menuAction(action) {
     current = reset;
     paintChrome();
     query();
-    toast("已恢复默认布局");
+    toast(TEXT.resetDone);
   }
   if (action === "delete") {
     const title = current.title;
@@ -2846,7 +3010,7 @@ document.documentElement.addEventListener("pointerleave", hideTip);
 $("#new-board").onclick = async function () {
   const id = "board_" + Date.now().toString(16);
   const created = await api("/api/boards/" + encodeURIComponent(id), "PUT", {
-    id: id, title: "未命名仪表盘", builtin: false,
+    id: id, title: TEXT.newBoard, builtin: false,
     filter: { range: { kind: "relative", preset: "last_7_days" }, timezone: localZone },
     components: [], layout: []
   });

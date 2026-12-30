@@ -2,7 +2,7 @@ import { createServer } from "node:http";
 import { timingSafeEqual } from "node:crypto";
 import { join } from "node:path";
 import { catalog } from "./catalog.mjs";
-import { openBoards } from "./boards.mjs";
+import { boardTemplates, openBoards } from "./boards.mjs";
 import { attributeFields, attributeValues, BoardError, queryBoard, queryDetail, queryList, recipeOptions, recipeSummary } from "./query.mjs";
 import { createEngine } from "./compute.mjs";
 import { hasCostField } from "./prices.mjs";
@@ -52,11 +52,25 @@ const server = createServer(async (request, response) => {
       return;
     }
     if (request.method === "GET" && url.pathname === "/api/catalog") {
-      send(response, 200, catalog());
+      send(response, 200, catalog(url.searchParams.get("locale") || "zh"));
       return;
     }
     if (request.method === "GET" && url.pathname === "/api/boards") {
       send(response, 200, boards.list());
+      return;
+    }
+    if (request.method === "GET" && url.pathname === "/api/templates") {
+      send(response, 200, Object.values(boardTemplates()).map((board) => ({ id: board.id, title: board.title })));
+      return;
+    }
+    const template = url.pathname.match(/^\/api\/templates\/([^/]+)$/);
+    if (request.method === "GET" && template) {
+      const found = boardTemplates()[decodeURIComponent(template[1])];
+      if (!found) {
+        send(response, 404, { error: "模板不存在" });
+        return;
+      }
+      send(response, 200, found);
       return;
     }
     const matched = url.pathname.match(/^\/api\/boards\/([^/]+)(?:\/(copy|reset))?$/);
@@ -136,7 +150,7 @@ const server = createServer(async (request, response) => {
       return;
     }
     if (request.method === "GET" && url.pathname === "/api/sources") {
-      const live = new Map((await sourceNames()).map((item) => [item.source, item]));
+      const live = new Map((await sourceNames(url.searchParams.get("locale") || "zh")).map((item) => [item.source, item]));
       const saved = new Map(store.sourceCatalog().map((item) => [item.source, item]));
       send(response, 200, store.database
         .prepare(`SELECT source, COUNT(*) AS conversations FROM conversations WHERE source IS NOT NULL AND source != '' GROUP BY source ORDER BY source`)
@@ -302,13 +316,15 @@ function engineFor(database, definitions, now, timezone, board = null) {
   return kept.engine;
 }
 
-const names = { at: 0, sources: [] };
+const names = { at: 0, locale: "", sources: [] };
 
 /** Names come from the kernel's source catalog. The last copy is kept in the analysis database. */
-async function sourceNames() {
-  if (Date.now() - names.at < 60_000 && names.sources.length > 0) return names.sources;
+async function sourceNames(locale = "zh") {
+  const language = String(locale).toLowerCase().startsWith("en") ? "en" : "zh";
+  if (names.locale === language && Date.now() - names.at < 60_000 && names.sources.length > 0) return names.sources;
   try {
-    const body = await feed("/v1/extension/sources?locale=zh");
+    const body = await feed(`/v1/extension/sources?locale=${language}`);
+    names.locale = language;
     names.sources = Array.isArray(body?.sources) ? body.sources : [];
     names.at = Date.now();
     store.rememberSources(names.sources);

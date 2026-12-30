@@ -19,11 +19,15 @@ import {
   LIST_TABLE,
   MEASURES,
   SCALES,
+  SUMMARY_BOARD,
   tableMeasures,
 } from "./catalog.mjs";
 import { addDays, addGrain, BoardError, bucketStart, enumerateBuckets, isoDate, nearestRank, pageStart, resolveRange, utcFromZoned, zonedParts } from "./shared.mjs";
 import { createEngine, fieldType } from "./compute.mjs";
+import { addRunFields } from "./run-fields.mjs";
 import { CellError, isBlank, order } from "./formula.mjs";
+import { locateMeasureRows, queryMeasureComponent } from "./measure-table.mjs";
+import { isRecordList, migrateRecordList, normalizeRecordList, queryRecordList } from "./record-list.mjs";
 import { locateTableRows, normalizeTableComponent, queryTableComponent } from "./table-query.mjs";
 
 export { BoardError, nearestRank, resolveRange };
@@ -48,7 +52,7 @@ export function validateBoard(input, database) {
   if (!Array.isArray(input.components) || !Array.isArray(input.layout)) throw new BoardError("仪表盘缺少组件或布局");
   if (input.components.length > 12) throw new BoardError("一个仪表盘最多 12 个组件");
   const filter = input.filter ?? {};
-  const components = input.components.map((component) => upgradedList(component, filter, database));
+  const components = input.components;
   const seen = new Set();
   for (const component of components) validateComponent(component, seen);
   const placed = new Set();
@@ -124,7 +128,9 @@ export function queryBoard(database, board, now = new Date(), definitions, engin
 }
 
 function defaultEngine(database, definitions, now, timezone, board) {
-  return createEngine(database, definitions, { now, timezone, board });
+  const data = definitions ?? { tables: [], system: {} };
+  if (!definitions) addRunFields(data);
+  return createEngine(database, data, { now, timezone, board });
 }
 
 /** Boards without table components never open the tables. */
@@ -144,7 +150,9 @@ export function queryDetail(database, board, body, now = new Date(), definitions
   const limit = Math.min(100, Math.max(1, Number(body.limit) || 50));
   const items = component.table
     ? locateTableRows(engine(), component, valid.filter, range, body.key, body.series_key)
-    : locate(database, component, valid.filter, body.key, body.series_key, now).map((row) => toDetail(row, component.dataset));
+    : component.presentation !== "list" && !component.list_records
+      ? locateMeasureRows(engine(), component, valid.filter, range, body.key, body.series_key).map((row) => ({ ...row, value: row.value }))
+      : locate(database, component, valid.filter, body.key, body.series_key, now).map((row) => toDetail(row, component.dataset));
   return { items: items.slice(offset, offset + limit), total: items.length };
 }
 
@@ -177,7 +185,7 @@ export function recipeSummary(database, recipeId, timezone, now = new Date()) {
     ].slice(0, 4),
     page: {
       page_id: "main",
-      query: `board=automation&recipe_id=${encodeURIComponent(recipeId)}`,
+      query: `board=${SUMMARY_BOARD}&recipe_id=${encodeURIComponent(recipeId)}`,
     },
   };
 }
@@ -485,15 +493,18 @@ function listRow(row) {
 
 function queryComponent(database, component, filter, now, listView, engine) {
   const view = listView && typeof listView === "object" ? listView : {};
-  if (component.table) return queryTableComponent(engine(), component, filter, resolveRange(filter, now), view.offset);
   if (component.presentation === "list") {
     try {
-      return listPage(database, component, filter, now, view.offset, columnFilters(view.filters), engine);
+      return queryRecordList(engine(), component, filter, resolveRange(filter, now), view.offset, columnFilters(view.filters), database);
     } catch (error) {
       // One field that asks for too much must not take the rest of the board down.
       if (error instanceof BoardError) return { presentation: "list", style: "empty", error: error.message };
       throw error;
     }
+  }
+  if (component.table) return queryTableComponent(engine(), component, filter, resolveRange(filter, now), view.offset);
+  if (!component.list_records) {
+    return queryMeasureComponent(engine(), component, filter, resolveRange(filter, now), view.offset);
   }
   const selected = selectCohort(database, component, filter, now);
   const note = selected.notes.join(" ");
@@ -925,6 +936,10 @@ function inBucket(row, bucket) {
 function validateComponent(component, seen) {
   if (!component?.id || seen.has(component.id)) throw new BoardError("组件 id 重复或缺失");
   seen.add(component.id);
+  if (isRecordList(component) && component.table) {
+    normalizeRecordList(component);
+    return;
+  }
   if (component.table != null) {
     normalizeTableComponent(component);
     return;
@@ -1135,15 +1150,6 @@ export function migrateListBaseColumns(component) {
   return true;
 }
 
-/** Whoever sends a board may still have it in an older form. The input itself stays as it is. */
-function upgradedList(component, filter, database) {
-  if (component?.presentation !== "list" || component.table != null) return component;
-  const next = structuredClone(component);
-  migrateListBaseColumns(next);
-  if (Number.isInteger(next.frozen_columns) && next.frozen_columns <= LIST_FROZEN_MAX) migrateListFrozenColumns(next, filter, database);
-  return next;
-}
-
 function listColumnIds(baseOrder, shownBase, columns, hideSource) {
   const shown = new Set(shownBase);
   const base = baseOrder.filter((key) => shown.has(key) && !(key === "source" && hideSource));
@@ -1350,6 +1356,7 @@ function applyAttributeFilters(where, params, filters, timezone = "UTC", now = n
 }
 
 function normalizeComponent(component) {
+  if (component.presentation === "list" && component.table) return normalizeRecordList(component);
   if (component.table != null) return normalizeTableComponent(component);
   return {
     id: component.id,

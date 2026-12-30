@@ -75,10 +75,11 @@ function describe(engine, table, removed) {
       ...(field.system ? { system: true } : {}),
       ...(field.helper ? { helper: true } : {}),
       ...(field.options ? { options: field.options } : {}),
+      ...(field.labels ? { labels: field.labels } : {}),
       ...(field.link_table ? { link_table: field.link_table } : {}),
       ...(field.format ? { format: field.format } : {}),
       ...(field.type === "formula" ? { expression: idsToNames(field.expression, table, removed) } : {}),
-      ...(field.type === "lookup" ? { from: field.from, select: field.select, conjunction: field.conjunction, where: field.where, aggregate: field.aggregate, ...(field.follow_board ? { follow_board: true } : {}) } : {}),
+      ...(field.type === "lookup" ? { from: field.from, select: field.select, conjunction: field.conjunction, where: field.where, aggregate: field.aggregate, ...(field.order_by ? { order_by: field.order_by } : {}), ...(field.follow_board ? { follow_board: true } : {}) } : {}),
     })),
   };
 }

@@ -12,6 +12,14 @@ export class LinkValue {
   }
 }
 
+/** A system select. `code` is stored and compared; `text` is the name shown now. */
+export class SelectValue {
+  constructor(code, text) {
+    this.code = String(code);
+    this.text = text == null || text === "" ? this.code : String(text);
+  }
+}
+
 const MAX_LENGTH = 4000;
 const MAX_DEPTH = 60;
 const CROSS_TABLE = "公式里还不能直接写跨表计算，请先加一个「查找引用」字段，再在公式里引用它";
@@ -207,7 +215,7 @@ export function isBlank(value) {
 
 export function toText(value, timezone = "UTC") {
   if (value == null) return "";
-  if (value instanceof LinkValue) return value.text;
+  if (value instanceof LinkValue || value instanceof SelectValue) return value.text;
   if (value instanceof Date) return dateText(value, timezone);
   if (typeof value === "boolean") return value ? "是" : "否";
   if (Array.isArray(value)) return value.map((item) => toText(item, timezone)).join("、");
@@ -227,7 +235,7 @@ function toNumber(raw) {
   if (typeof value === "number") return value;
   if (typeof value === "boolean") return value ? 1 : 0;
   if (value instanceof Date) throw new CellError("日期不能直接当数字算，请用 DAYS、YEAR 等函数");
-  const text = value instanceof LinkValue ? value.text : String(value).trim();
+  const text = value instanceof LinkValue || value instanceof SelectValue ? value.text : String(value).trim();
   if (!/^-?(?:\d+(?:\.\d+)?|\.\d+)$/.test(text)) throw new CellError(`「${text.slice(0, 20)}」不是数字`);
   return Number(text);
 }
@@ -286,6 +294,10 @@ export function containsText(haystack, needle, timezone, ignoreCase = false) {
 /** Text used to decide whether two cells are equal. Links to the same table compare by record, anything else by what is shown. */
 export function matchKeys(left, right, timezone) {
   if (left instanceof LinkValue && right instanceof LinkValue && left.table === right.table) return [left.id, right.id];
+  if (left instanceof SelectValue || right instanceof SelectValue) {
+    const code = (value) => (value instanceof SelectValue ? value.code : sameText(value, timezone));
+    return [code(left), code(right)];
+  }
   if (left instanceof Date || right instanceof Date) {
     try {
       return [toDate(left, timezone).getTime(), toDate(right, timezone).getTime()];
@@ -299,6 +311,11 @@ export function matchKeys(left, right, timezone) {
 
 export function equals(left, right, timezone) {
   if (isBlank(left) || isBlank(right)) return isBlank(left) && isBlank(right);
+  if (left instanceof SelectValue || right instanceof SelectValue) {
+    const tokens = (value) => (value instanceof SelectValue ? [value.code, value.text] : [sameText(value, timezone)]);
+    const against = tokens(right);
+    return tokens(left).some((item) => against.includes(item));
+  }
   const [one, two] = matchKeys(left, right, timezone);
   return one === two;
 }

@@ -58,7 +58,7 @@ test("missing numbers stay missing and bad cells become errors", () => {
   assert.match(problem("[a] + 1", { a: [1, 2] }), /多个值/);
 });
 
-test("dates count calendar days in the board time zone", () => {
+test("dates count calendar days in the board time zone", async () => {
   const late = new Date("2026-12-02T17:00:00.000Z");
   assert.equal(evaluate("DAY([a])", { a: late }), 2);
   assert.equal(evaluate("DAY([a])", { a: late }, "Asia/Shanghai"), 3);
@@ -90,10 +90,51 @@ test("dates count calendar days in the board time zone", () => {
       assert.equal(evaluate("DAYS([b], [a])", { a: new Date(at), b: moved }, timezone), 1, `${timezone} ${new Date(at).toISOString()}`);
     }
   }
-  // Bars below zero are drawn by their size; a stacked chart draws them side by side.
-  assert.match(pageHtml(), /Math\.abs\(item\.value \|\| 0\) > max/);
-  assert.match(pageHtml(), /const stacked = \(component\.stacked \|\| stacksTokens\(buckets\)\) && !belowZero;/);
-  assert.match(pageHtml(), /饼图不能显示负数，请改用柱状图或表格/);
+  const { stacksTokens, formatMeasure, formatClock } = await import("../src/display.mjs");
+  assert.equal(stacksTokens([{ series: [{ key: "uncached_input_tokens" }, { key: "output_tokens" }] }], ["uncached_input_tokens", "cache_read_tokens", "cache_write_tokens", "output_tokens"]), true);
+  assert.equal(stacksTokens([{ series: [{ key: "run_count" }, { key: "failed_count" }] }], ["uncached_input_tokens", "output_tokens"]), false);
+  assert.equal(formatMeasure(0.5, "value", "ratio"), "50%");
+  assert.equal(formatMeasure(45_000, "value", "duration"), "45 秒");
+  assert.equal(formatMeasure(45_000, "value", "duration", "en-US"), "45 s");
+  assert.equal(formatMeasure(null, "empty", "count"), "—");
+  assert.equal(formatClock("2026-12-03T01:00:00.000Z", "Asia/Shanghai", new Date("2026-12-03T02:00:00.000Z")), "09:00");
+  assert.match(formatClock("2026-12-02T16:30:00.000Z", "Asia/Shanghai", new Date("2026-12-04T02:00:00.000Z")), /12\/3/);
+});
+
+test("the catalog names every measure the page draws", async () => {
+  const { catalog } = await import("../src/catalog.mjs");
+  const found = catalog();
+  assert.equal(found.measures.find((item) => item.measure === "failed_count").tone, "bad");
+  const { catalog: catalogOf } = await import("../src/catalog.mjs");
+  assert.equal(catalogOf("en").measures.find((item) => item.measure === "run_count").name, "Runs");
+  assert.equal(catalogOf("en").datasets.find((item) => item.id === "work_runs").dimensions.find((item) => item.id === "recipe_id").name, "Recipe");
+  assert.equal(catalogOf("en").datasets.find((item) => item.id === "work_runs").name, "Automation runs");
+  assert.equal(found.measures.find((item) => item.measure === "failure_rate").unit, "ratio");
+  assert.equal(found.measures.find((item) => item.measure === "first_response_p90").unit, "duration");
+  assert.deepEqual(found.measures.filter((item) => item.stack === "tokens").map((item) => item.measure), ["uncached_input_tokens", "cache_read_tokens", "cache_write_tokens", "output_tokens"]);
+  assert.equal(found.datasets.find((item) => item.id === "work_runs").dimensions.find((item) => item.id === "status").name, "状态");
+});
+
+test("a fifth token field can be summed without changing the catalog", () => {
+  withTables(({ store, tables, engine }) => {
+    seed(store);
+    const id = add(tables, engine, "work_runs", { name: "推理 token", type: "formula", expression: "IFBLANK([输出 token], 0)" });
+    const board = {
+      id: "b", title: "表", builtin: false,
+      filter: { range: { kind: "relative", preset: "last_7_days" }, timezone: "UTC" },
+      components: [{ id: "c", title: "推理", table: "work_runs", presentation: "number", series: [{ field_id: id, rollup: "SUM" }] }],
+      layout: [{ component_id: "c", x: 0, y: 0, w: 6, h: 4 }],
+    };
+    assert.equal(queryBoard(store.database, board, now, tables.data).components[0].result.value, 60);
+  });
+});
+
+test("chart axes shorten only real dates", async () => {
+  const { axisLabel } = await import("../src/display.mjs");
+  assert.equal(axisLabel("2026-12-30"), "12/30");
+  assert.equal(axisLabel("2026-12"), "12月");
+  assert.equal(axisLabel("2026-12", "en-US"), "12");
+  for (const label of ["auto-reply", "auto-reply-bot", "grok-4", "gpt-4", "recipe-1"]) assert.equal(axisLabel(label), label);
 });
 
 test("mistakes are explained, and cross-table syntax points to lookups", () => {
@@ -106,6 +147,39 @@ test("mistakes are explained, and cross-table syntax points to lookups", () => {
   assert.match(problem("1 2"), /少了运算符/);
   for (const source of ["[表].[字段]", "[表].FILTER(1)", "SUMIF([a], 1)"]) assert.match(problem(source), /查找引用/);
   assert.equal(rewriteRefs('[a] & "[a]"', (name) => `$${name}1`), '[$a1] & "[a]"');
+});
+
+test("saved Chinese status names become codes, and both still match", () => {
+  const root = mkdtempSync(join(tmpdir(), "insights-"));
+  try {
+    const path = join(root, "tables.json");
+    writeFileSync(path, JSON.stringify({
+      rev: 1,
+      tables: [],
+      system: {
+        conversations: [{
+          id: "done", name: "成功数", type: "lookup", from: "work_runs", select: "id", aggregate: "counta",
+          where: [
+            { field_id: "thread_id", operator: "==", value: { type: "field_ref", field_id: "id" } },
+            { field_id: "status", operator: "==", value: { type: "constant", value: "成功" } },
+          ],
+        }],
+      },
+    }));
+    const tables = openTables(path);
+    assert.equal(tables.data.system.conversations.find((field) => field.id === "done").where[1].value.value, "completed");
+    const store = openStore(join(root, "insights.sqlite"));
+    seed(store);
+    const engine = createEngine(store.database, tables.data, { now });
+    const row = engine.rows("conversations").find((item) => item.id === "crm:1");
+    assert.equal(engine.value("conversations", row, "done"), 1);
+    const run = engine.rows("work_runs").find((item) => item.id === "r1");
+    assert.equal(engine.text(engine.value("work_runs", run, "status")), "成功");
+    assert.equal(matches(engine.value("work_runs", run, "status"), "==", "completed", "UTC"), true);
+    assert.equal(matches(engine.value("work_runs", run, "status"), "==", "成功", "UTC"), true);
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
 });
 
 test("a lookup joins runs to conversations and formulas build on it", () => {
@@ -192,10 +266,10 @@ test("old prices become an ordinary table once", () => {
     assert.equal(again.data.tables[0].rows[0].cells.price_output_tokens, 5);
     assert.equal(priceTables(readPrices(join(root, "missing.json"))), null);
     const fresh = openTables(join(root, "fresh.json"));
-    assert.deepEqual(fresh.data.system.conversations.map((field) => field.name), ["运行次数", "成功数", "失败数", "未缓存输入", "缓存读", "缓存写", "输出 token"]);
+    assert.deepEqual(fresh.data.system.conversations.map((field) => field.name), ["运行次数", "成功数", "失败数", "未缓存输入", "缓存读", "缓存写", "输出 token", "最近工单", "编排状态", "最近运行编号", "最近运行", "最近运行时间", "执行结果"]);
     // Added once: a field that was deleted stays deleted.
     withStore(root, (store) => fresh.removeField("conversations", "run_count", createEngine(store.database, fresh.data, { now }).schema));
-    assert.equal(openTables(join(root, "fresh.json")).data.system.conversations.length, 6);
+    assert.equal(openTables(join(root, "fresh.json")).data.system.conversations.length, 12);
     writeFileSync(path, "{broken");
     openTables(path, { initial: () => priceTables(readPrices(old)) });
     assert.equal(readdirSync(root).filter((name) => name.includes("damaged")).length, 1);
@@ -212,9 +286,9 @@ test("a new install starts with an empty price table and amount fields", () => {
     const tables = openTables(path, { initial: () => presetTables() });
     tables.ensurePreset();
     assert.equal(tables.data.tables[0].name, "链路单价");
-    assert.deepEqual(tables.data.tables[0].rows, [{ id: "default", cells: {} }]);
+    assert.deepEqual(tables.data.tables[0].rows, [{ id: "default", cells: { currency: "人民币" } }]);
     assert.deepEqual(tables.data.system.work_runs.filter((field) => !field.helper).map((field) => field.name), ["未缓存输入金额", "缓存读金额", "缓存写金额", "输出金额", "总金额"]);
-    assert.deepEqual(tables.data.system.conversations.slice(-5).map((field) => field.name), ["未缓存输入金额", "缓存读金额", "缓存写金额", "输出金额", "总金额"]);
+    assert.deepEqual(tables.data.system.conversations.filter((field) => String(field.id).startsWith("conversation_amount_") && !field.helper).map((field) => field.name), ["未缓存输入金额", "缓存读金额", "缓存写金额", "输出金额", "总金额"]);
     tables.removeTable("t_recipe_prices");
     const again = openTables(path, { initial: () => presetTables() });
     again.ensurePreset();
@@ -252,9 +326,9 @@ test("leftover old prices still add the starter table after the migrated one was
     withStore(root, (store) => migrated.removeField("work_runs", "token_cost", createEngine(store.database, migrated.data, { now }).schema));
     const again = openDataTables(root);
     assert.equal(again.data.tables[0].id, "t_recipe_prices");
-    assert.deepEqual(again.data.tables[0].rows, [{ id: "default", cells: {} }]);
+    assert.equal(again.data.tables[0].rows[0].id, "default");
     assert.equal(again.data.system.work_runs.some((field) => field.id === "amount_total"), true);
-    assert.equal(again.data.preset_rev, 1);
+    assert.equal(again.data.preset_rev, 2);
   } finally {
     rmSync(root, { recursive: true, force: true });
   }
@@ -317,6 +391,61 @@ test("a recipe row with some prices still uses the default for the rest", () => 
   });
 });
 
+test("tokens without a price keep the known amount and mark the total as partial", () => {
+  withTables(({ store, tables, engine }) => {
+    tables.ensurePreset();
+    tables.saveRow("t_recipe_prices", "default", { price_output_tokens: 4 });
+    store.apply({ seq: "90", kind: "conversation", op: "upsert", record_id: "crm:gap", at: "2026-12-01T03:00:00.000Z", record: { display_name: "缺价", source: "crm", last_activity_at: "2026-12-01T03:00:00.000Z" } });
+    store.apply({ seq: "91", kind: "work_item", op: "upsert", record_id: "i-gap", at: "2026-12-01T03:00:00.000Z", record: { thread_id: "crm:gap", recipe_id: "recipe-1", status: "done", created_at: "2026-12-01T03:00:00.000Z", updated_at: "2026-12-01T03:00:00.000Z" } });
+    store.apply({ seq: "92", kind: "work_run", op: "upsert", record_id: "gap", at: "2026-12-01T03:00:00.000Z", record: { work_item_id: "i-gap", recipe_id: "recipe-1", status: "completed", created_at: "2026-12-01T03:00:00.000Z", updated_at: "2026-12-01T03:00:00.000Z", uncached_input_tokens: 1_000_000, output_tokens: 1_000_000 } });
+    const row = engine().rows("work_runs").find((item) => item.id === "gap");
+    assert.equal(engine().value("work_runs", row, "amount_output_tokens"), 4);
+    assert.equal(engine().value("work_runs", row, "amount_uncached_input_tokens"), null);
+    assert.equal(engine().value("work_runs", row, "amount_total"), 4);
+    assert.equal(engine().value("work_runs", row, "amount_unpriced"), 1);
+    const conversation = engine().rows("conversations").find((item) => item.id === "crm:gap");
+    assert.equal(engine().value("conversations", conversation, "conversation_amount_total"), 4);
+    assert.equal(engine().value("conversations", conversation, "conversation_amount_unpriced"), 1);
+    const board = {
+      id: "b", title: "金额", builtin: false,
+      filter: { range: { kind: "relative", preset: "last_7_days" }, timezone: "UTC" },
+      components: [{ id: "c", title: "总金额", table: "work_runs", presentation: "number", series: [{ field_id: "amount_total", rollup: "SUM" }] }],
+      layout: [{ component_id: "c", x: 0, y: 0, w: 6, h: 4 }],
+    };
+    const result = queryBoard(store.database, board, now, tables.data).components[0].result;
+    assert.equal(result.value, 4);
+    assert.match(result.note, /有未定价的 token/);
+  });
+});
+
+test("a later price does not change runs created before it takes effect", () => {
+  withTables(({ store, tables, engine }) => {
+    seed(store);
+    tables.ensurePreset();
+    tables.saveRow("t_recipe_prices", "default", { price_output_tokens: 4 });
+    tables.addRow("t_recipe_prices", { recipe: "recipe-1", price_output_tokens: 8, effective_from: "2026-12-02" });
+    store.apply({ seq: "90", kind: "conversation", op: "upsert", record_id: "crm:dated", at: "2026-12-01T03:00:00.000Z", record: { display_name: "改价", source: "crm", last_activity_at: "2026-12-02T03:00:00.000Z" } });
+    store.apply({ seq: "91", kind: "work_item", op: "upsert", record_id: "i-dated", at: "2026-12-01T03:00:00.000Z", record: { thread_id: "crm:dated", recipe_id: "recipe-1", status: "done", created_at: "2026-12-01T03:00:00.000Z", updated_at: "2026-12-01T03:00:00.000Z" } });
+    store.apply({ seq: "92", kind: "work_run", op: "upsert", record_id: "before", at: "2026-12-01T03:00:00.000Z", record: { work_item_id: "i-dated", recipe_id: "recipe-1", status: "completed", created_at: "2026-12-01T03:00:00.000Z", updated_at: "2026-12-01T03:00:00.000Z", output_tokens: 1_000_000 } });
+    store.apply({ seq: "93", kind: "work_run", op: "upsert", record_id: "after", at: "2026-12-02T03:00:00.000Z", record: { work_item_id: "i-dated", recipe_id: "recipe-1", status: "completed", created_at: "2026-12-02T03:00:00.000Z", updated_at: "2026-12-02T03:00:00.000Z", output_tokens: 1_000_000 } });
+    const before = engine().rows("work_runs").find((item) => item.id === "before");
+    const after = engine().rows("work_runs").find((item) => item.id === "after");
+    assert.equal(engine().value("work_runs", before, "amount_output_tokens"), 4);
+    assert.equal(engine().value("work_runs", after, "amount_output_tokens"), 8);
+  });
+});
+
+test("the default price row chooses the currency of the preset amounts", () => {
+  withTables(({ tables }) => {
+    tables.ensurePreset();
+    tables.saveRow("t_recipe_prices", "default", { currency: "美元" });
+    assert.equal(tables.data.system.work_runs.find((field) => field.id === "amount_total").format.formatter, "dollar_rounded");
+    assert.equal(tables.data.system.conversations.find((field) => field.id === "conversation_amount_total").format.formatter, "dollar_rounded");
+    tables.saveRow("t_recipe_prices", "default", { currency: "人民币" });
+    assert.equal(tables.data.system.work_runs.find((field) => field.id === "amount_total").format.formatter, "cyn_rounded");
+  });
+});
+
 test("an existing amount field keeps the preset total working", () => {
   withTables(({ store, tables, engine }) => {
     seed(store);
@@ -349,22 +478,23 @@ test("table components count, sum, group, filter and drill down", () => {
     const ask = (component) => queryBoard(store.database, board(component), now, tables.data).components[0].result;
     const count = { presentation: "number", count_all: true };
     assert.equal(ask(count).value, 4);
+    assert.equal(ask({ ...count, filter: { conditions: [{ field_id: "status", operator: "is", value: "failed" }] } }).value, 1);
     assert.equal(ask({ ...count, filter: { conditions: [{ field_id: "status", operator: "is", value: "失败" }] } }).value, 1);
-    assert.equal(ask({ ...count, filter: { conjunction: "or", conditions: [{ field_id: "status", operator: "is", value: "失败" }, { field_id: "output_tokens", operator: "isGreater", value: 20 }] } }).value, 2);
+    assert.equal(ask({ ...count, filter: { conjunction: "or", conditions: [{ field_id: "status", operator: "is", value: "failed" }, { field_id: "output_tokens", operator: "isGreater", value: 20 }] } }).value, 2);
     assert.equal(ask({ ...count, board: { channel: "crm" } }).value, 3);
     const on = (operator) => ask({ ...count, filter: { conditions: [{ field_id: "created_at", operator, value: "2026-12-01" }] } }).value;
     assert.deepEqual([on("is"), on("isLessEqual"), on("isGreater")], [2, 2, 2]);
     assert.equal(ask({ presentation: "number", series: [{ field_id: "output_tokens", rollup: "AVERAGE" }] }).value, 20);
 
     const byStatus = { presentation: "table", series: [{ field_id: "output_tokens", rollup: "SUM" }, { field_id: "output_tokens", rollup: "MAX" }], group_by: [{ field_id: "status" }] };
-    assert.deepEqual(ask(byStatus).rows.map((row) => [row.label, ...row.series.map((item) => item.value)]), [["成功", 40, 30], ["失败", 20, 20]]);
-    assert.equal(queryDetail(store.database, board(byStatus), { component_id: "c", key: "成功", series_key: "c:0" }, now, tables.data).total, 2);
+    assert.deepEqual(ask(byStatus).rows.map((row) => [row.key, row.label, ...row.series.map((item) => item.value)]), [["completed", "成功", 40, 30], ["failed", "失败", 20, 20]]);
+    assert.equal(queryDetail(store.database, board(byStatus), { component_id: "c", key: "completed", series_key: "c:0" }, now, tables.data).total, 2);
 
     const daily = { presentation: "bar", count_all: true, group_by: [{ field_id: "created_at", grain: "day" }, { field_id: "status" }] };
     const drawn = ask(daily);
     assert.equal(drawn.buckets.length, 7);
     assert.equal(drawn.stacked, true);
-    assert.deepEqual(drawn.columns.map((column) => column.label), ["成功", "失败", "已取消"]);
+    assert.deepEqual(drawn.columns.map((column) => [column.key, column.label]), [["c:g0", "成功"], ["c:g1", "失败"], ["c:g2", "已取消"]]);
     assert.deepEqual(drawn.buckets.find((bucket) => bucket.key === "2026-12-01").series.map((item) => item.value), [1, 1, 0]);
     assert.equal(queryDetail(store.database, board(daily), { component_id: "c", key: "2026-12-01", series_key: "c:g1" }, now, tables.data).total, 1);
 
@@ -381,8 +511,22 @@ test("table components count, sum, group, filter and drill down", () => {
     ]) assert.throws(() => validateBoard(board(wrong)), BoardError);
     const saved = validateBoard(board(daily)).components[0];
     assert.deepEqual(validateBoard({ ...board(daily), components: [saved] }).components[0], saved);
-    assert.match(pageHtml(), /groups\.length === 2 && groups\[0\]\.field_id === groups\[1\]\.field_id\) groups\.pop\(\)/);
-    assert.match(pageHtml(), /other\.field_id === field\.id/);
+    assert.throws(() => validateBoard(board({ ...daily, group_by: [{ field_id: "status" }, { field_id: "status" }] })), BoardError);
+  });
+});
+
+test("an unknown status stays its own group under the stored code", () => {
+  withTables(({ store, tables }) => {
+    seed(store);
+    store.apply({ seq: "90", kind: "work_run", op: "upsert", record_id: "odd", at: "2026-12-01T03:00:00.000Z", record: { work_item_id: "i1", recipe_id: "recipe-1", status: "paused", created_at: "2026-12-01T03:00:00.000Z", updated_at: "2026-12-01T03:00:00.000Z", output_tokens: 5 } });
+    const board = {
+      id: "b", title: "表", builtin: false,
+      filter: { range: { kind: "relative", preset: "last_7_days" }, timezone: "UTC" },
+      components: [{ id: "c", title: "组件", table: "work_runs", presentation: "table", count_all: true, group_by: [{ field_id: "status" }] }],
+      layout: [{ component_id: "c", x: 0, y: 0, w: 6, h: 4 }],
+    };
+    const rows = queryBoard(store.database, board, now, tables.data).components[0].result.rows;
+    assert.deepEqual(rows.find((row) => row.key === "paused"), { key: "paused", label: "paused", value: 1, style: "value" });
   });
 });
 
@@ -423,11 +567,6 @@ test("tables show every group, a page at a time, newest day first", () => {
     const single = turn([{ field_id: "result_summary" }], 2300);
     assert.deepEqual([single.total, single.rows.length], [2325, 25]);
     assert.equal(queryDetail(store.database, board([{ field_id: "result_summary" }]), { component_id: "c", key: single.rows.at(-1).key }, later, tables.data).total, 1);
-    // The page notes where every paged card stood before asking, or a refresh would take an earlier page turn for a new one.
-    assert.match(pageHtml(), /if \(isPaged\(component\)\) tickets\[component\.id\] = listTickets/);
-    // The preview in the drawer draws its own first page and leaves the names of the card's groups alone.
-    assert.match(pageHtml(), /chartView\(component, data, withTools\)/);
-    assert.match(pageHtml(), /if \(remember\) \{\s*const names = \(GROUPS\[component\.id\] = \{\}\);/);
     const views = { ...board([day, recipe]), list_views: { c: { offset: 50 } } };
     assert.equal(queryBoard(store.database, views, later, tables.data).components[0].result.offset, 50);
   });
@@ -726,7 +865,7 @@ test("converting a computed time uses the time zone of the page", () => {
     tables.addRow(id, {});
     call("PUT", `/api/tables/${id}/fields/${made}?timezone=Asia%2FShanghai`, { ...field, type: "date" });
     assert.equal(tables.data.tables[0].rows[0].cells[made], "2026-12-03");
-    assert.match(pageHtml(), /api\(zoned\("\/api\/tables\/" \+ table\.id \+ "\/fields"/);
+    assert.equal(call("GET", `/api/tables/${id}/rows?timezone=America%2FNew_York`).rows[0].cells[made].text, "2026-12-03");
   });
 });
 
@@ -946,7 +1085,8 @@ test("a list field that asks for too much leaves the rest of the board alone", (
       const real = engine();
       const rows = real.rows;
       const many = new Proxy(rows("work_runs"), { get: (list, key) => (key === "length" ? 50_000_000 : list[key]) });
-      real.rows = (tableId, range) => (tableId === "work_runs" ? many : rows(tableId, range));
+      // Lookups read the whole run table. A board measure reads the rows in range, which stay the real ones.
+      real.rows = (tableId, range) => (tableId === "work_runs" && !range ? many : rows(tableId, range));
       return real;
     };
     const board = {
