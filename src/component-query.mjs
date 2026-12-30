@@ -49,7 +49,7 @@ export function componentQuery(component) {
       ...(dimensions.length ? { dimensions } : {}),
       ...(timeField ? { time_field: timeField } : {}),
       ...(timeDimension?.grain ? { grain: timeDimension.grain } : {}),
-      ...(filterGroup(component.filter) ? { filters: filterGroup(component.filter) } : {}),
+      ...(filterGroup(component.filter ?? component.filters) ? { filters: filterGroup(component.filter ?? component.filters) } : {}),
       ...(component.presentation === "list" ? { columns: component.columns ?? [] } : {}),
       presentation: component.presentation,
     });

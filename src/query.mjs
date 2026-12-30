@@ -31,6 +31,7 @@ import { isRecordList, migrateRecordList, normalizeRecordList, queryRecordList }
 import { locateTableRows, normalizeTableComponent, queryTableComponent } from "./table-query.mjs";
 import { withView } from "./views.mjs";
 import { componentQuery } from "./component-query.mjs";
+import { canQueryMeasureWithEngine, canQueryTableWithEngine, drilldownMeasureWithEngine, drilldownTableWithEngine, queryMeasureWithEngine, queryTableWithEngine } from "./dashboard-query.mjs";
 
 export { BoardError, nearestRank, resolveRange };
 
@@ -163,6 +164,22 @@ export function queryDetail(database, board, body, now = new Date(), definitions
   if (component.view_error) throw new BoardError(component.view_error);
   const offset = Math.max(0, Number(body.offset) || 0);
   const limit = Math.min(100, Math.max(1, Number(body.limit) || 50));
+  if (component.table) {
+    try {
+      if (canQueryTableWithEngine(engine(), component)) {
+        return drilldownTableWithEngine(engine(), component, valid.filter, range, body.key, body.series_key, offset, limit);
+      }
+    } catch (error) {
+      if (!(error instanceof BoardError)) throw error;
+    }
+  }
+  if (canQueryMeasureWithEngine(component)) {
+    try {
+      return drilldownMeasureWithEngine(engine(), component, valid.filter, range, body.key, offset, limit);
+    } catch (error) {
+      if (!(error instanceof BoardError)) throw error;
+    }
+  }
   const items = component.table
     ? locateTableRows(engine(), component, valid.filter, range, body.key, body.series_key)
     : component.presentation !== "list" && !component.list_records
@@ -518,9 +535,30 @@ function queryComponent(database, component, filter, now, listView, engine) {
       throw error;
     }
   }
-  if (component.table) return queryTableComponent(engine(), component, filter, resolveRange(filter, now), view.offset);
+  if (component.table) {
+    const tableEngine = engine();
+    const range = resolveRange(filter, now);
+    try {
+      if (canQueryTableWithEngine(tableEngine, component)) {
+        const migrated = queryTableWithEngine(tableEngine, component, filter, range, view.offset);
+        if (migrated) return migrated;
+      }
+    } catch (error) {
+      if (!(error instanceof BoardError)) throw error;
+    }
+    return queryTableComponent(tableEngine, component, filter, range, view.offset);
+  }
   if (!component.list_records) {
-    return queryMeasureComponent(engine(), component, filter, resolveRange(filter, now), view.offset);
+    const measureEngine = engine();
+    const range = resolveRange(filter, now);
+    if (canQueryMeasureWithEngine(component)) {
+      try {
+        return queryMeasureWithEngine(measureEngine, component, filter, range);
+      } catch (error) {
+        if (!(error instanceof BoardError)) throw error;
+      }
+    }
+    return queryMeasureComponent(measureEngine, component, filter, range, view.offset);
   }
   const selected = selectCohort(database, component, filter, now);
   const note = selected.notes.join(" ");

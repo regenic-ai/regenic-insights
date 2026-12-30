@@ -1,6 +1,6 @@
 # 通用仪表盘技术设计
 
-- **状态**：协作基线。数据集目录、视图、统一查询声明和模板安装已实现，接口见 [`DESIGN.md`](DESIGN.md)。仪表盘 revision、缺失字段降级和组件查询适配已实现，`LayoutSpec`、`PermissionSpec` 和透视视图还没有做
+- **状态**：协作基线。数据集目录、视图、统一查询声明和模板安装已实现，接口见 [`DESIGN.md`](DESIGN.md)。仪表盘 revision、缺失字段降级和组件查询适配已实现。P1 已开始把自建表指标卡、汇总表、下钻和内置指标卡迁移到通用 Query Engine，图表桶和会话编排列表仍保留兼容路径。`LayoutSpec`、`PermissionSpec` 和透视视图还没有做
 - **对应产品文档**：[`PRODUCT-FRAMEWORK.md`](PRODUCT-FRAMEWORK.md)
 - **对应验收文档**：[`ACCEPTANCE.md`](ACCEPTANCE.md)
 - **当前实现基线**：`src/main.mjs`、`src/catalog.mjs`、`src/boards.mjs`、`src/query.mjs`、`src/tables.mjs`、`src/tables-api.mjs`
@@ -464,6 +464,11 @@ owner > editor > viewer > link_readonly
 - [x] 增加空数据和 ignored filter 结果
 - [x] 实现模板安装接口
 - [x] 保持现有 `/api/boards` 兼容
+- [x] 自建表指标卡和汇总表通过统一 QueryRequest 查询
+- [x] 自建表汇总表下钻复用同一 QueryRequest
+- [x] 内置指标卡及其下钻通过统一 QueryRequest 查询
+- [ ] 自建表和内置图表迁移并保持时间桶、其他分组和堆叠口径
+- [ ] 会话编排列表迁移并保持属性筛选、排序和分页口径
 
 ### Phase 2+
 
