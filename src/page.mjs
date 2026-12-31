@@ -881,7 +881,7 @@ function applyCatalog(catalog) {
 
 function paintNoBoards() {
   $("#canvas").innerHTML = '<div class="empty-board"><h2>' + TEXT.noBoards + "</h2><p>" + TEXT.noBoardsHint + '</p><button class="btn primary" type="button" id="empty-new">' + ICON.plus + "<span>" + TEXT.newBoardTitle + "</span></button></div>";
-  $("#empty-new").onclick = function () { openWizard("templates"); };
+  $("#empty-new").onclick = function () { openWizard("goal"); };
 }
 function paintOpenFailed(text) {
   $("#canvas").innerHTML = '<div class="empty-board"><h2>' + TEXT.openFailed + "</h2><p>" + esc(text || TEXT.requestFailed) + "</p></div>";
@@ -2817,7 +2817,7 @@ document.addEventListener("focusout", hideTip);
 document.addEventListener("pointerdown", hideTip);
 document.addEventListener("scroll", hideTip, true);
 document.documentElement.addEventListener("pointerleave", hideTip);
-$("#new-board").onclick = function () { openWizard("templates"); };
+$("#new-board").onclick = function () { openWizard("goal"); };
 setInterval(function () {
   api("/api/status").then(function (next) {
     const caughtUp = next.caught_up_at !== status.caught_up_at;

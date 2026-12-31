@@ -36,6 +36,14 @@ test("a comparison says what it compares with, and rates move by points instead 
   assert.equal(compareText(count, {}), "");
 });
 
+test("new dashboard starts with business goals and keeps the simpler paths available", () => {
+  assert.match(html, /openWizard\("goal"\)/);
+  assert.match(html, /data-goal/);
+  assert.match(html, /goalOverview/);
+  assert.match(html, /goalScore\(b, wizard\.goal\)/);
+  assert.equal(WORDS.zh.fromGoal, "选业务目标");
+});
+
 test("progress explains a missing value, a missing target and a target that cannot be divided by", () => {
   const { progressHtml } = page(["targetText", "doneShare", "shareText", "targetSource", "progressHtml"]);
   const draw = (data) => progressHtml({ measure: "run_count" }, data);

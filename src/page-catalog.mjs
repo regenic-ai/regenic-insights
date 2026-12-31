@@ -390,7 +390,7 @@ $("#wizard").onkeydown = function (event) {
 /** Draws the window around one step. The three ways in stay visible, so going back is always one click. */
 function wizardFrame(body, foot) {
   const first = wizard.step === "template" ? "templates" : wizard.step === "dataset" ? "datasets" : wizard.step;
-  $("#w-box").innerHTML = '<div class="whead"><h2 id="w-title">' + esc(TEXT.newBoardTitle) + '</h2><div class="seg" role="tablist">' + [["templates", TEXT.fromTemplates], ["datasets", TEXT.fromDataset], ["blank", TEXT.fromBlank]].map(function (tab) {
+  $("#w-box").innerHTML = '<div class="whead"><h2 id="w-title">' + esc(TEXT.newBoardTitle) + '</h2><div class="seg" role="tablist">' + [["goal", TEXT.fromGoal], ["templates", TEXT.fromTemplates], ["datasets", TEXT.fromDataset], ["blank", TEXT.fromBlank]].map(function (tab) {
     return '<button type="button" role="tab" aria-selected="' + (tab[0] === first) + '" data-step="' + tab[0] + '"' + (tab[0] === first ? ' class="on"' : "") + ">" + esc(tab[1]) + "</button>";
   }).join("") + '</div><div class="grow"></div><button class="close" type="button" id="w-close" title="' + esc(TEXT.closeWord) + '">' + ICON.close + '</button></div><div class="wbody">' + body + "</div>" + (foot ? '<div class="wfoot">' + foot + "</div>" : "");
   $("#w-close").onclick = closeWizard;
@@ -402,13 +402,30 @@ function wizardProblem(text, again) {
 }
 function goWizard(step, id) {
   wizard.step = step;
+  if (step === "goal") return showGoals();
   if (step === "templates") return showTemplates();
   if (step === "template") return showTemplate(id);
-  if (step === "datasets") return showDatasets();
+  if (step === "datasets") { if (id) wizard.goal = id; return showDatasets(); }
   if (step === "dataset") return showDataset(id);
   wizardFrame('<div class="vempty"><h4>' + esc(TEXT.fromBlank) + "</h4><p>" + esc(TEXT.blankHint) + "</p></div>", nameField(TEXT.newBoard) + '<button class="btn primary" type="button" id="w-go">' + esc(TEXT.createBoard) + "</button>");
   $("#w-go").onclick = function () { createBoard([], [], $("#w-name").value.trim() || TEXT.newBoard); };
   bindName();
+}
+const GOALS = [
+  { id: "overview", label: "goalOverview", detail: "goalOverviewHint" },
+  { id: "trend", label: "goalTrend", detail: "goalTrendHint" },
+  { id: "ranking", label: "goalRanking", detail: "goalRankingHint" },
+  { id: "detail", label: "goalDetail", detail: "goalDetailHint" },
+  { id: "cost", label: "goalCost", detail: "goalCostHint" }
+];
+async function showGoals() {
+  wizardFrame('<p class="lead">' + esc(TEXT.goalLead) + '</p><div class="wcards">' + GOALS.map(function (goal) {
+    return '<button type="button" class="wcard" data-goal="' + goal.id + '"><span class="top"><strong>' + esc(TEXT[goal.label]) + '</strong></span><p>' + esc(TEXT[goal.detail]) + '</p></button>';
+  }).join("") + '</div>', '<button class="btn plain" type="button" id="w-blank">' + esc(TEXT.fromBlank) + '</button>');
+  $("#w-box").querySelectorAll("[data-goal]").forEach(function (button) { button.onclick = function () { goWizard("datasets", button.dataset.goal); }; });
+  $("#w-blank").onclick = function () { goWizard("blank"); };
+  const first = $("#w-box").querySelector("[data-goal]");
+  if (first) first.focus();
 }
 function nameField(value) { return "<label>" + esc(TEXT.boardName) + '<input class="text" id="w-name" maxlength="60" value="' + esc(value) + '"></label>'; }
 function bindName() {
@@ -528,7 +545,8 @@ async function showDatasets() {
   await loadDatasets();
   if (ticket !== wizardTicket) return;
   if (!DATASETS.length) return wizardProblem(TEXT.requestFailed, showDatasets);
-  wizardFrame('<p class="lead">' + esc(TEXT.datasetsLead) + '</p><div class="wcards">' + DATASETS.map(function (item) {
+  const goal = GOALS.filter(function (item) { return item.id === wizard.goal; })[0];
+  wizardFrame('<p class="lead">' + esc(goal ? say("goalDatasetLead", { goal: TEXT[goal.label] }) : TEXT.datasetsLead) + '</p><div class="wcards">' + DATASETS.map(function (item) {
     return '<button type="button" class="wcard" data-dataset="' + esc(item.id) + '"><span class="top"><strong>' + esc(item.name) + '</strong><span class="badge">' + esc(item.kind === "system" ? "Regenic" : TEXT.sourceOwn) + "</span></span><p>" + esc(item.description) + "</p><small>" + esc(say("recordCount", { n: item.records.toLocaleString(locale) }) + " · " + freshText(item.freshness)) + "</small></button>";
   }).join("") + "</div>");
   $("#w-box").querySelectorAll("[data-dataset]").forEach(function (button) { button.onclick = function () { goWizard("dataset", button.dataset.dataset); }; });
@@ -545,13 +563,24 @@ function packLayout(components) {
     return { component_id: item.id, x: (index % 2) * 6, y: top + Math.floor(index / 2) * 5, w: alone ? 12 : 6, h: 5 };
   }));
 }
+function goalScore(item, goal) {
+  if (!goal) return 0;
+  const component = item.component || {};
+  const title = String(item.title || "").toLowerCase();
+  if (goal === "overview") return item.reason === "number" ? 30 : item.picked ? 10 : 0;
+  if (goal === "trend") return item.reason === "trend" || component.presentation === "line" ? 30 : 0;
+  if (goal === "ranking") return item.reason === "breakdown" || item.reason === "share" || component.presentation === "bar" || component.presentation === "pie" ? 30 : 0;
+  if (goal === "detail") return component.presentation === "table" || component.presentation === "list" ? 30 : 0;
+  if (goal === "cost") return /token|cost|price|amount|费用|成本|金额/.test(title) ? 40 : item.reason === "number" ? 10 : 0;
+  return 0;
+}
 async function showDataset(id) {
   const ticket = (wizardTicket += 1);
   wizardFrame(blank(TEXT.loading));
   const detail = await loadDetail(id);
   if (ticket !== wizardTicket) return;
   if (!detail) return wizardProblem(TEXT.requestFailed, function () { showDataset(id); });
-  const recs = detail.recommendations;
+  const recs = detail.recommendations.slice().sort(function (a, b) { return goalScore(b, wizard.goal) - goalScore(a, wizard.goal); });
   const chosen = {};
   recs.forEach(function (item) { chosen[item.id] = item.picked; });
   const dated = Boolean(detail.time_field);
@@ -598,7 +627,7 @@ async function showDataset(id) {
   };
   if (dated) $("#w-range").querySelectorAll("button").forEach(function (button) { button.onclick = function () { setRange(button.dataset.v); }; });
   $("#w-box").querySelectorAll("[data-rec]").forEach(function (input) { input.onchange = function () { chosen[input.dataset.rec] = input.checked; draw(); }; });
-  $("#w-back").onclick = function () { goWizard("datasets"); };
+  $("#w-back").onclick = function () { goWizard("datasets", wizard.goal); };
   $("#w-go").onclick = function () { const components = picked(); createBoard(components, packLayout(components), $("#w-name").value.trim() || detail.name, wizard.range); };
   bindName();
   draw();
