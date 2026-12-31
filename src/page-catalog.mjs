@@ -581,10 +581,11 @@ async function showDataset(id) {
   if (ticket !== wizardTicket) return;
   if (!detail) return wizardProblem(TEXT.requestFailed, function () { showDataset(id); });
   const recs = detail.recommendations.slice().sort(function (a, b) { return goalScore(b, wizard.goal) - goalScore(a, wizard.goal); });
+  const goal = GOALS.filter(function (item) { return item.id === wizard.goal; })[0];
   const chosen = {};
   recs.forEach(function (item) { chosen[item.id] = item.picked; });
   const dated = Boolean(detail.time_field);
-  wizardFrame('<div class="wsplit"><div><p class="lead" style="margin:0 0 10px;color:var(--ink-2)">' + esc(say("pickCharts", { name: detail.name })) + "</p>" + recs.map(function (item) {
+  wizardFrame('<div class="wsplit"><div><p class="lead" style="margin:0 0 10px;color:var(--ink-2)">' + esc(goal ? say("goalPickCharts", { goal: TEXT[goal.label], name: detail.name }) : say("pickCharts", { name: detail.name })) + "</p>" + recs.map(function (item) {
     return '<label class="wrec"><input type="checkbox" data-rec="' + esc(item.id) + '"' + (item.picked ? " checked" : "") + "><span>" + esc(item.title) + "<small>" + esc(TEXT["reason_" + item.reason]) + "</small></span>" + (ICON[item.component.presentation] || "") + "</label>";
   }).join("") + '</div><div class="wview"><div class="top"><span>' + esc(TEXT.preview) + '</span><div class="grow"></div>' + (dated ? '<div class="seg" id="w-range">' + ["today", "last_7_days", "last_30_days"].map(function (range) { return '<button type="button" data-v="' + range + '"' + (range === wizard.range ? ' class="on"' : "") + ">" + esc(TEXT[range]) + "</button>"; }).join("") + "</div>" : "") + '</div><div id="w-notice"></div><div class="wgrid" id="w-grid"></div></div></div>',
     nameField(detail.name) + '<button class="btn plain" type="button" id="w-back">' + esc(TEXT.back) + '</button><button class="btn primary" type="button" id="w-go"></button>');

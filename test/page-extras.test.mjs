@@ -41,6 +41,7 @@ test("new dashboard starts with business goals and keeps the simpler paths avail
   assert.match(html, /data-goal/);
   assert.match(html, /goalOverview/);
   assert.match(html, /goalScore\(b, wizard\.goal\)/);
+  assert.match(html, /goalPickCharts/);
   assert.equal(WORDS.zh.fromGoal, "选业务目标");
 });
 
