@@ -43,6 +43,9 @@ test("new dashboard starts with business goals and keeps the simpler paths avail
   assert.match(html, /goalScore\(b, wizard\.goal\)/);
   assert.match(html, /goalPickCharts/);
   assert.doesNotMatch(html, /goalCost/);
+  assert.match(html, /isConversationSpecialField/);
+  assert.match(html, /id\.indexOf\("attr:"\)/);
+  assert.match(html, /conversation_amount_/);
   assert.equal(WORDS.zh.fromGoal, "选业务目标");
 });
 

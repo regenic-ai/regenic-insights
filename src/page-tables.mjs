@@ -68,7 +68,7 @@ function picks(pairs, value) {
 }
 function fieldPicks(fields, value, empty, tableId) {
   const known = !value || fields.some(function (field) { return field.id === value; });
-  const visible = fields.filter(function (field) { return !internalField(field); });
+  const visible = fields.filter(function (field) { return !internalField(field) && (!isConversationSpecialField(field, tableId) || field.id === value); });
   const groups = [[TEXT.fieldsOwn, visible.filter(function (field) { return !field.system; })], [TEXT.fieldsSystem, visible.filter(function (field) { return field.system; })]]
     .filter(function (group) { return group[1].length; });
   const options = function (list) { return picks(list.map(function (field) { return [field.id, field.name]; }), value); };
@@ -76,6 +76,12 @@ function fieldPicks(fields, value, empty, tableId) {
     (groups.length < 2 ? options(visible) : groups.map(function (group) { return '<optgroup label="' + group[0] + '">' + options(group[1]) + "</optgroup>"; }).join(""));
 }
 function internalField(field) { return Boolean(field) && (field.helper || /^(?:own_|default_|price_)/.test(field.id)); }
+/** Conversation lists have joined run data and connector attributes, but ordinary field pickers start with core columns. */
+function isConversationSpecialField(field, tableId) {
+  if (tableId !== "conversations") return false;
+  const id = String(field && field.id || "");
+  return id.indexOf("attr:") === 0 || id.indexOf("conversation_amount_") === 0 || /^(?:run_count|completed_count|failed_count|uncached_input_tokens|cache_read_tokens|cache_write_tokens|output_tokens|latest_|item_status|last_run|latest_run)/.test(id);
+}
 /** Helpers only feed other fields, so they come last wherever fields are offered. */
 function inOrder(fields) {
   return fields.filter(function (field) { return !field.helper; }).concat(fields.filter(function (field) { return field.helper; }));
