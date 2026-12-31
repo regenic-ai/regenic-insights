@@ -68,13 +68,14 @@ function picks(pairs, value) {
 }
 function fieldPicks(fields, value, empty, tableId) {
   const known = !value || fields.some(function (field) { return field.id === value; });
-  const plain = fields.filter(function (field) { return !field.helper; });
-  const groups = [[TEXT.fieldsOwn, plain.filter(function (field) { return !field.system; })], [TEXT.fieldsSystem, plain.filter(function (field) { return field.system; })], [TEXT.sourceHelper, fields.filter(function (field) { return field.helper; })]]
+  const visible = fields.filter(function (field) { return !internalField(field); });
+  const groups = [[TEXT.fieldsOwn, visible.filter(function (field) { return !field.system; })], [TEXT.fieldsSystem, visible.filter(function (field) { return field.system; })]]
     .filter(function (group) { return group[1].length; });
   const options = function (list) { return picks(list.map(function (field) { return [field.id, field.name]; }), value); };
   return (empty == null ? "" : '<option value="">' + esc(empty) + "</option>") + (known ? "" : '<option value="' + esc(value) + '" selected>' + esc(lostName(tableId + "/" + value, TEXT.fieldWord)) + "</option>") +
-    (groups.length < 2 ? options(fields) : groups.map(function (group) { return '<optgroup label="' + group[0] + '">' + options(group[1]) + "</optgroup>"; }).join(""));
+    (groups.length < 2 ? options(visible) : groups.map(function (group) { return '<optgroup label="' + group[0] + '">' + options(group[1]) + "</optgroup>"; }).join(""));
 }
+function internalField(field) { return Boolean(field) && (field.helper || /^(?:own_|default_|price_)/.test(field.id)); }
 /** Helpers only feed other fields, so they come last wherever fields are offered. */
 function inOrder(fields) {
   return fields.filter(function (field) { return !field.helper; }).concat(fields.filter(function (field) { return field.helper; }));

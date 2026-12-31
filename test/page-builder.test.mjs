@@ -106,3 +106,9 @@ test("changing the style drops what the new one cannot show and keeps the split"
   assert.deepEqual([card.top, card.on_click, card.target.value], [undefined, undefined, 5]);
   assert.equal(page.settleSpec({ ...plain(card), type: "pie" }).target, undefined);
 }));
+
+test("business metrics are offered before internal fields", () => {
+  assert.match(builderScript, /optionGroup\(TEXT\.commonMetrics/);
+  assert.match(builderScript, /internalField\(field\)/);
+  assert.doesNotMatch(builderScript, /optionGroup\(TEXT\.sourceHelper/);
+});

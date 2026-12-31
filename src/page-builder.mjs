@@ -437,6 +437,7 @@ function paintDrawer() {
   schedulePreview();
 }
 function optionGroup(label, pairs, value) { return pairs.length ? '<optgroup label="' + esc(label) + '">' + picks(pairs, value) + "</optgroup>" : ""; }
+function internalField(field) { return Boolean(field) && (field.helper || /^(?:own_|default_|price_)/.test(field.id)); }
 function formSection(label, body, hint) { return '<div class="section"><div class="label">' + esc(label) + (hint ? '<span class="hint">' + esc(hint) + "</span>" : "") + "</div>" + body + "</div>"; }
 function paintSpecForm(info) {
   const spec = draftSpec;
@@ -450,16 +451,16 @@ function paintSpecForm(info) {
     const free = function (id) { return id === own || used.indexOf(id) < 0; };
     const allowed = function (id) { return index === 0 || beside.some(function (one) { return (one.metric || one.field_id) === id; }); };
     const metrics = info.metrics.filter(function (metric) { return free(metric.id) && allowed(metric.id) && (metric.id === item.metric || !plainSum(info, metric)) && (spec.type !== "pie" || metric.additive || metric.stack); });
-    const numbers = info.fields.filter(function (field) { return field.aggregatable && field.value_type !== "unknown" && free(field.id) && allowed(field.id) && (!field.helper || field.id === own); });
+    const numbers = info.fields.filter(function (field) { return field.aggregatable && field.value_type !== "unknown" && free(field.id) && allowed(field.id) && (!internalField(field) || field.id === own); });
     const known = item.metric || infoField(info, item.field_id);
     return '<div class="crow"><select class="select" id="b-what-' + index + '" data-what="' + index + '" aria-label="' + esc(TEXT.whatToShow) + '">' + (known ? "" : '<option selected value="">' + esc(metricName(info, item)) + "</option>") +
       optionGroup(TEXT.commonMetrics, metrics.map(function (metric) { return ["metric:" + metric.id, metric.name]; }), item.metric ? "metric:" + item.metric : "") +
-      optionGroup(TEXT.numberFields, numbers.filter(function (field) { return !field.helper; }).map(function (field) { return ["field:" + field.id, field.name]; }), item.field_id ? "field:" + item.field_id : "") +
-      optionGroup(TEXT.sourceHelper, numbers.filter(function (field) { return field.helper; }).map(function (field) { return ["field:" + field.id, field.name]; }), item.field_id ? "field:" + item.field_id : "") + "</select>" +
+      optionGroup(TEXT.numberFields, numbers.filter(function (field) { return !internalField(field); }).map(function (field) { return ["field:" + field.id, field.name]; }), item.field_id ? "field:" + item.field_id : "") +
+      "</select>" +
       (item.field_id ? '<select class="select narrow" id="b-rollup-' + index + '" data-rollup="' + index + '" aria-label="' + esc(TEXT.howToCount) + '"' + (spec.type === "pie" ? " disabled" : "") + ">" + picks(ROLLUP_NAMES.map(function (row) { return [row[0], TEXT["rollup_" + row[0]]]; }), item.rollup) + "</select>" : "") +
       (spec.metrics.length > 1 ? '<button type="button" data-drop-what="' + index + '" title="' + esc(TEXT.removeWord) + '" aria-label="' + esc(TEXT.removeWord) + '">' + ICON.close + "</button>" : "") + "</div>";
   }).join("");
-  const spare = beside.filter(function (item) { return used.indexOf(item.metric || item.field_id) < 0 && !(infoField(info, item.field_id) || {}).helper; });
+  const spare = beside.filter(function (item) { return used.indexOf(item.metric || item.field_id) < 0 && !internalField(infoField(info, item.field_id)); });
   const goal = spec.type === "progress" ? goalHtml(spec) : "";
   const room = spec.metrics.length < (spec.type === "table" ? 8 : 4);
   const now = spec.metrics[0].metric && (metricOf(info, spec.metrics[0].metric) || {}).now;
@@ -472,7 +473,7 @@ function paintSpecForm(info) {
     const times = (now ? [] : splits.times).filter(function (field) { return free(field) && (index !== 1 || !isTime(info, spec.by[0].field_id)); });
     const lost = group.field_id && !infoField(info, group.field_id);
     return '<div class="crow' + (index ? " second" : "") + '"><select class="select" id="b-by-' + index + '" data-by="' + index + '" aria-label="' + esc(across ? TEXT.acrossBy : TEXT.splitBy) + '">' + (across || (spec.type === "pivot" && index === 0) ? "" : '<option value="">' + esc(TEXT.noSplit) + "</option>") + (lost ? '<option selected value="' + esc(group.field_id) + '">' + esc(lostName(info.id + "/" + group.field_id, TEXT.fieldWord)) + "</option>" : "") +
-      optionGroup(TEXT.role_time, spec.type === "pie" ? [] : pairs(times.filter(function (field) { return !field.helper; })), group.field_id) + optionGroup(TEXT.role_dimension, pairs(splits.kinds.filter(free)), group.field_id) + optionGroup(TEXT.otherFields, pairs(splits.rest.filter(function (field) { return free(field) && (!field.helper || field.id === group.field_id); })), group.field_id) + "</select>" +
+      optionGroup(TEXT.role_time, spec.type === "pie" ? [] : pairs(times.filter(function (field) { return !internalField(field); })), group.field_id) + optionGroup(TEXT.role_dimension, pairs(splits.kinds.filter(function (field) { return free(field) && !internalField(field); })), group.field_id) + optionGroup(TEXT.otherFields, pairs(splits.rest.filter(function (field) { return free(field) && !internalField(field); })), group.field_id) + "</select>" +
       (group.grain ? '<div class="seg" data-grain="' + index + '">' + ["day", "week", "month"].map(function (grain) { return '<button type="button" data-v="' + grain + '"' + (group.grain === grain ? ' class="on"' : "") + ">" + esc(TEXT[grain]) + "</button>"; }).join("") + "</div>" : "") + "</div>";
   };
   const by = splitRow(0) + (spec.by[1] ? splitRow(1) : "");
