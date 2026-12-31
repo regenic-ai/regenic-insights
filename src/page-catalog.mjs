@@ -416,7 +416,7 @@ const GOALS = [
   { id: "trend", label: "goalTrend", detail: "goalTrendHint" },
   { id: "ranking", label: "goalRanking", detail: "goalRankingHint" },
   { id: "detail", label: "goalDetail", detail: "goalDetailHint" },
-  { id: "cost", label: "goalCost", detail: "goalCostHint" }
+  { id: "progress", label: "goalProgress", detail: "goalProgressHint" }
 ];
 async function showGoals() {
   wizardFrame('<p class="lead">' + esc(TEXT.goalLead) + '</p><div class="wcards">' + GOALS.map(function (goal) {
@@ -566,12 +566,11 @@ function packLayout(components) {
 function goalScore(item, goal) {
   if (!goal) return 0;
   const component = item.component || {};
-  const title = String(item.title || "").toLowerCase();
   if (goal === "overview") return item.reason === "number" ? 30 : item.picked ? 10 : 0;
   if (goal === "trend") return item.reason === "trend" || component.presentation === "line" ? 30 : 0;
   if (goal === "ranking") return item.reason === "breakdown" || item.reason === "share" || component.presentation === "bar" || component.presentation === "pie" ? 30 : 0;
   if (goal === "detail") return component.presentation === "table" || component.presentation === "list" ? 30 : 0;
-  if (goal === "cost") return /token|cost|price|amount|费用|成本|金额/.test(title) ? 40 : item.reason === "number" ? 10 : 0;
+  if (goal === "progress") return item.reason === "number" || item.reason === "trend" ? 20 : 0;
   return 0;
 }
 async function showDataset(id) {
