@@ -27,6 +27,7 @@ export const dataCss = String.raw`
   .tmain { flex: 1; min-width: 0; display: flex; flex-direction: column; padding: 16px 24px 12px; }
   .thead1 { display: flex; align-items: center; gap: 8px; }
   .thead1 h2 { margin: 0; font-size: 17px; font-weight: 600; }
+  .thead1 .eyebrow { color: var(--muted); font-size: 11px; font-weight: 600; }
   .thead1 p { flex: 1; min-width: 0; margin: 0 0 0 4px; color: var(--muted); font-size: 12px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
   .vtabs { display: flex; align-items: center; gap: 4px; margin-top: 12px; overflow-x: auto; scrollbar-width: none; }
   .vtabs button { display: inline-flex; align-items: center; gap: 6px; flex: none; height: 30px; padding: 0 11px; border-radius: 8px; color: var(--ink-2); white-space: nowrap; }
@@ -225,6 +226,10 @@ function viewParts(view) {
   }));
 }
 function dataField(id) { return ((datasetDetail || {}).fields || []).filter(function (field) { return field.id === id; })[0]; }
+function dataSpecialField(field) {
+  const id = String(field && field.id || "");
+  return openTable === "conversations" && (id.indexOf("attr:") === 0 || id.indexOf("conversation_amount_") === 0 || /^(?:run_count|completed_count|failed_count|uncached_input_tokens|cache_read_tokens|cache_write_tokens|output_tokens|latest_|item_status|last_run|latest_run)/.test(id));
+}
 function dataTabs() {
   const columns = datasetDetail.default_columns;
   return [{ key: "all", name: TEXT.allRecords, view: { columns: columns } }]
@@ -297,7 +302,7 @@ function paintNav() {
 }
 function paintData() {
   const table = tableOf(openTable);
-  $("#t-head").innerHTML = "<h2>" + esc(tableLabel(table)) + '</h2><p title="' + esc(datasetDetail.description) + '">' + esc(datasetDetail.description) + "</p>" +
+  $("#t-head").innerHTML = '<span class="eyebrow">数据表</span><h2>' + esc(tableLabel(table)) + '</h2><p title="' + esc(datasetDetail.description) + '">' + esc(datasetDetail.description) + "</p>" +
     (table.system ? "" : '<button class="btn plain icon" id="t-more" type="button" data-pop title="' + esc(TEXT.more) + '" aria-label="' + esc(TEXT.more) + '">' + ICON.more + "</button>") +
     '<button class="btn primary" id="t-chart" type="button">' + ICON.bar + "<span>" + esc(say("chartFrom", { name: tableLabel(table) })) + "</span></button>";
   $("#t-chart").onclick = function () { chartFromData(""); };
@@ -501,8 +506,11 @@ function paintColumnsPop(pop) {
   const hidden = datasetDetail.fields.filter(function (field) { return view.columns.indexOf(field.id) < 0; });
   const inner = function (field) { return field.helper || field.role === "identifier"; };
   const tucked = hidden.filter(inner);
+  const special = hidden.filter(function (field) { return !inner(field) && dataSpecialField(field); });
+  const ordinary = hidden.filter(function (field) { return !inner(field) && !dataSpecialField(field); });
   pop.innerHTML = '<div class="ptitle">' + esc(TEXT.shownColumns) + "</div>" + (datasetDetail.fields.length > 12 ? '<input class="pfield" type="search" data-find placeholder="' + esc(TEXT.findColumn) + '" aria-label="' + esc(TEXT.findColumn) + '" value="' + esc(find) + '">' : "") +
-    view.columns.map(function (id, index) { return row(dataField(id), index); }).join("") + "<hr>" + hidden.filter(function (field) { return !inner(field); }).map(function (field) { return row(field, -1); }).join("") +
+    view.columns.map(function (id, index) { return row(dataField(id), index); }).join("") + "<hr>" + ordinary.map(function (field) { return row(field, -1); }).join("") +
+    (special.length ? "<details" + (open ? " open" : "") + "><summary>更多业务字段（" + special.length + "）</summary>" + special.map(function (field) { return row(field, -1); }).join("") + "</details>" : "") +
     (tucked.length ? "<details" + (open ? " open" : "") + "><summary>" + esc(say("innerColumns", { n: tucked.length })) + "</summary>" + tucked.map(function (field) { return row(field, -1); }).join("") + "</details>" : "") +
     "<hr>" + menuItem("add", ICON.plus, tableOf(openTable).system ? TEXT.addComputed : TEXT.addColumn, "main");
   const filter = function () {
