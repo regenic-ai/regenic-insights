@@ -1,28 +1,65 @@
-import { CellError, containsText, equals, formulaRefs, formulaType, isBlank, LinkValue, matchKeys, midnight, order, parseFormula, rewriteRefs, runFormula, scalar, shownCheckbox, toDate, toText } from "./formula.mjs";
+import { CellError, containsText, equals, formulaRefs, formulaType, isBlank, LinkValue, matchKeys, midnight, order, parseFormula, rewriteRefs, runFormula, scalar, SelectValue, shownCheckbox, toDate, toText } from "./formula.mjs";
 import { BoardError } from "./shared.mjs";
 
 export const RUN_STATUS = { running: "运行中", waiting_human: "等人工", completed: "成功", failed: "失败", cancelled: "已取消" };
-const ITEM_STATUS = { open: "待处理", running: "进行中", waiting_human: "等人工", done: "已完成", failed: "失败", skipped: "已跳过" };
-const TRIGGERS = { push: "推送", pull: "定时", manual: "手动" };
-const DIRECTIONS = { inbound: "入站", outbound: "出站" };
+export const ITEM_STATUS = { open: "待处理", running: "进行中", waiting_human: "等人工", done: "已完成", failed: "失败", skipped: "已跳过" };
+/** Which way a status points. Pages colour by this, and suggest filters for the ones that need someone. */
+const STATUS_TONES = { running: "run", waiting_human: "wait", completed: "ok", done: "ok", failed: "bad" };
+export const TRIGGERS = { push: "推送", pull: "定时", manual: "手动" };
+export const DIRECTIONS = { inbound: "入站", outbound: "出站" };
+/** System selects store the code. Saved conditions that still hold the Chinese name are rewritten once. */
+export const SYSTEM_CHOICES = {
+  work_runs: { status: RUN_STATUS, trigger_kind: TRIGGERS },
+  work_items: { status: ITEM_STATUS },
+  messages: { direction: DIRECTIONS },
+};
+export const CHOICES_REV = 1;
+
+export function choiceCode(tableId, fieldId, value) {
+  const labels = SYSTEM_CHOICES[tableId]?.[fieldId];
+  if (!labels || typeof value !== "string") return value;
+  if (Object.hasOwn(labels, value)) return value;
+  const found = Object.entries(labels).find(([, label]) => label === value);
+  return found ? found[0] : value;
+}
+
+export function migrateChoiceConstants(data) {
+  if ((data.choices_rev ?? 0) >= CHOICES_REV) return false;
+  const rewrite = (tableId, fieldId, value) => choiceCode(tableId, fieldId, value);
+  const fields = [...Object.values(data.system ?? {}).flat(), ...(data.tables ?? []).flatMap((table) => table.fields ?? [])];
+  for (const field of fields) {
+    for (const condition of field.where ?? []) {
+      if (condition.value?.type === "constant") condition.value.value = rewrite(field.from, condition.field_id, condition.value.value);
+    }
+  }
+  data.choices_rev = CHOICES_REV;
+  return true;
+}
 /** Comparisons one lookup may make in a single query. Conditions joined by "and" with an "equals" stay far below it. */
 const SCAN_LIMIT = 40_000_000;
 
 export const LOOKUP_OPERATORS = ["==", "!=", ">", ">=", "<", "<=", "intersects", "disjoint", "empty", "non_empty"];
 /** Board filters that also narrow a table: filter name, column of the table's rows, label. */
 export const BOARD_FILTERS = [["channel", "source", "渠道"], ["recipe_id", "recipe_id", "链路"]];
-export const AGGREGATES = ["sum", "average", "max", "min", "counta", "unique_counta", "unique", "raw_value"];
+export const AGGREGATES = ["sum", "average", "max", "min", "counta", "unique_counta", "unique", "raw_value", "latest"];
 
 const id = (table) => ({ id: "id", name: "编号", type: "id", link_table: table, read: (raw) => raw.id });
 const text = (key, name, read = (raw) => raw[key]) => ({ id: key, name, type: "text", read });
 const number = (key, name, read = (raw) => raw[key]) => ({ id: key, name, type: "number", read });
 const when = (key, name) => ({ id: key, name, type: "datetime", read: (raw) => raw[key] });
-const choice = (key, name, labels) => ({ id: key, name, type: "select", options: Object.values(labels), read: (raw) => labels[raw[key]] ?? raw[key] });
+const choice = (key, name, labels, tones) => ({
+  id: key, name, type: "select", options: Object.keys(labels), labels, ...(tones ? { tones } : {}),
+  read: (raw) => (raw[key] == null || raw[key] === "" ? null : new SelectValue(raw[key], labels[raw[key]] ?? raw[key])),
+});
 const link = (key, name, table) => ({ id: key, name, type: "link", link_table: table, read: (raw) => raw[key] });
-const channel = { id: "channel", name: "渠道", type: "select", read: (raw, engine) => engine.sourceLabel(raw.source) };
+const channel = {
+  id: "channel", name: "渠道", type: "select",
+  read: (raw, engine) => (raw.source == null || raw.source === "" ? null : new SelectValue(raw.source, engine.sourceLabel(raw.source))),
+};
 
 /**
  * Records from the change feed, opened as read-only tables. `time` is the field the board's time range applies to.
+ * A field may say how its values read: `unit` for lengths of time (`ms`, `minutes`), `tones` for choices. Pages follow that and never look at field names.
  * Each query also returns `source` and `recipe_id` where they exist, so the board's channel and recipe filters work.
  */
 const SYSTEM_TABLES = [
@@ -35,7 +72,10 @@ const SYSTEM_TABLES = [
     fields: [
       id("work_runs"),
       link("recipe_id", "链路", "recipes"),
-      choice("status", "状态", RUN_STATUS),
+      choice("status", "状态", RUN_STATUS, STATUS_TONES),
+      { id: "one", name: "一条", type: "number", helper: true, read: () => 1 },
+      { id: "completed_sample", name: "成功样本", type: "number", helper: true, read: (raw) => (raw.status === "completed" ? 1 : 0) },
+      { id: "failed_sample", name: "失败样本", type: "number", helper: true, read: (raw) => (raw.status === "failed" ? 1 : 0) },
       when("created_at", "创建时间"),
       link("thread_id", "会话", "conversations"),
       link("work_item_id", "工单", "work_items"),
@@ -46,6 +86,7 @@ const SYSTEM_TABLES = [
       number("cache_read_tokens", "缓存读"),
       number("cache_write_tokens", "缓存写"),
       number("output_tokens", "输出 token"),
+      { id: "failure_sample", name: "失败样本（只算已结束的）", type: "number", helper: true, read: (raw) => (raw.status === "failed" ? 1 : raw.status === "completed" || raw.status === "cancelled" ? 0 : null) },
       text("result_summary", "执行结果"),
     ],
   },
@@ -59,7 +100,9 @@ const SYSTEM_TABLES = [
       channel,
       when("first_inbound_at", "首次入站"),
       when("first_response_at", "首次响应时刻"),
-      number("first_response_minutes", "首次响应分钟数", (raw) => (raw.first_response_ms == null ? null : raw.first_response_ms / 60_000)),
+      { ...number("first_response_ms", "首次响应毫秒"), helper: true, unit: "ms" },
+      { ...number("first_response_minutes", "首次响应（分钟）", (raw) => (raw.first_response_ms == null ? null : raw.first_response_ms / 60_000)), unit: "minutes" },
+      { id: "unanswered", name: "没有回复", type: "number", helper: true, read: (raw) => (raw.first_response_ms == null ? 1 : 0) },
       { id: "is_unreplied", name: "当前未回复", type: "checkbox", read: (raw) => raw.is_unreplied === 1 },
       when("last_activity_at", "最近活动"),
     ],
@@ -72,7 +115,7 @@ const SYSTEM_TABLES = [
       id("work_items"),
       link("thread_id", "会话", "conversations"),
       link("recipe_id", "链路", "recipes"),
-      choice("status", "状态", ITEM_STATUS),
+      choice("status", "状态", ITEM_STATUS, STATUS_TONES),
       text("unit_kind", "类型"),
       channel,
       when("created_at", "创建时间"),
@@ -88,6 +131,7 @@ const SYSTEM_TABLES = [
       id("messages"),
       link("thread_id", "会话", "conversations"),
       choice("direction", "方向", DIRECTIONS),
+      { id: "inbound_sample", name: "入站样本", type: "number", helper: true, read: (raw) => (raw.direction === "inbound" ? 1 : 0) },
       channel,
       when("occurred_at", "时间"),
     ],
@@ -169,16 +213,21 @@ function attributeFieldsOf(database) {
     names.add(name);
     const options = Array.isArray(field.options) ? field.options.filter((option) => option?.value && option?.label) : [];
     const labels = Object.fromEntries(options.map((option) => [option.value, option.label]));
+    const codes = new Map(options.map((option) => [option.label, option.value]));
     const type = field.type === "number" || field.type === "date" || field.type === "datetime" ? field.type : options.length ? "select" : "text";
     fields.push({
       id: fieldId,
       name,
       type,
-      ...(type === "select" ? { options: Object.values(labels) } : {}),
+      ...(type === "select" ? { options: Object.keys(labels), labels } : {}),
       read: (raw) => {
         if (raw.source !== source) return null;
-        const value = attributesOf(raw)[field.key];
-        return type === "select" ? labels[value] ?? value : value;
+        const stored = attributesOf(raw)[field.key];
+        const value = typeof stored === "string" && !stored.trim() ? null : stored;
+        if (type !== "select" || value == null) return value;
+        // Some connectors send the option's name instead of its value. Both are the same choice.
+        const code = Object.hasOwn(labels, value) ? value : codes.get(value) ?? value;
+        return new SelectValue(code, labels[code] ?? code);
       },
     });
   };
@@ -241,6 +290,7 @@ export function dependencies(tableId, field) {
   if (field.type !== "lookup") return [];
   return [
     `${field.from}/${field.select}`,
+    ...(field.order_by ? [`${field.from}/${field.order_by}`] : []),
     ...field.where.map((condition) => `${field.from}/${condition.field_id}`),
     ...field.where.filter((condition) => condition.value?.type === "field_ref").map((condition) => `${tableId}/${condition.value.field_id}`),
   ];
@@ -288,14 +338,14 @@ export function createEngine(database, data, { now = new Date(), timezone = "UTC
     sourceLabel: (source) => labels.get(source) ?? source ?? null,
     table(tableId) {
       const table = schema.get(tableId);
-      if (!table) throw new BoardError(removed[tableId] ? `数据表「${removed[tableId]}」已删除，请重新选择` : "这张数据表已经不存在");
+      if (!table) throw new BoardError(removed[tableId] ? `数据表「${removed[tableId]}」已删除，请重新选择` : "这张数据表已经不存在", 400, "dataset_not_found");
       return table;
     },
     field(tableId, fieldId) {
       const field = engine.table(tableId).byId.get(fieldId);
       if (!field) {
         const lost = removed[`${tableId}/${fieldId}`];
-        throw new BoardError(lost ? `「${engine.table(tableId).name}」的字段「${lost}」已删除，请重新选择` : `「${engine.table(tableId).name}」里的字段已经不存在，或不在当前核心的数据里`);
+        throw new BoardError(lost ? `「${engine.table(tableId).name}」的字段「${lost}」已删除，请重新选择` : `「${engine.table(tableId).name}」里的字段已经不存在，或不在当前核心的数据里`, 400, "field_not_found");
       }
       return field;
     },
@@ -306,14 +356,15 @@ export function createEngine(database, data, { now = new Date(), timezone = "UTC
       return loaded.get(key);
     },
     /** Rows inside the board's time range, channel and recipe, as far as the table has them. */
-    boardRows(tableId) {
+    boardRows(tableId, dated = true) {
       if (!board) return engine.rows(tableId);
-      if (!boarded.has(tableId)) {
+      const key = `${tableId}\n${dated}`;
+      if (!boarded.has(key)) {
         const table = engine.table(tableId);
         const wanted = BOARD_FILTERS.filter(([name, column]) => board[name] && table.scope.includes(column));
-        boarded.set(tableId, engine.rows(tableId, table.time ? board : undefined).filter((row) => wanted.every(([name, column]) => row.raw[column] === board[name])));
+        boarded.set(key, engine.rows(tableId, dated && table.time ? board : undefined).filter((row) => wanted.every(([name, column]) => row.raw[column] === board[name])));
       }
-      return boarded.get(tableId);
+      return boarded.get(key);
     },
     row(tableId, rowId) {
       if (!indexes.has(tableId)) indexes.set(tableId, new Map(engine.rows(tableId).map((row) => [row.id, row])));
@@ -324,7 +375,9 @@ export function createEngine(database, data, { now = new Date(), timezone = "UTC
       const value = engine.value(tableId, row, fieldId);
       if (value == null) return null;
       if (value instanceof CellError) return { error: value.message };
-      return typeof value === "number" ? { number: value } : { text: engine.text(value) };
+      if (typeof value === "number") return { number: value };
+      if (value instanceof SelectValue) return { text: value.text, value: value.code };
+      return { text: engine.text(value) };
     },
     page(tableId, offset, limit) {
       const table = engine.table(tableId);
@@ -443,7 +496,7 @@ export function createEngine(database, data, { now = new Date(), timezone = "UTC
     const wanted = field.where.map((condition, at) => (condition.value?.type === "field_ref" ? dayOf(engine.value(tableId, row, condition.value.field_id), plan.days[at]) : condition.value?.value));
     const failed = wanted.find((value) => value instanceof CellError);
     if (failed) return failed;
-    const key = JSON.stringify(wanted.map((value) => (value instanceof LinkValue ? [value.table, value.id] : value ?? null)));
+    const key = JSON.stringify(wanted.map((value) => (value instanceof LinkValue ? [value.table, value.id] : value instanceof SelectValue ? value.code : value ?? null)));
     if (plan.answers.has(key)) return plan.answers.get(key);
     const value = answer(plan, field, wanted);
     plan.answers.set(key, value);
@@ -454,7 +507,7 @@ export function createEngine(database, data, { now = new Date(), timezone = "UTC
     const key = `${tableId}/${field.id}`;
     if (!lookups.has(key)) {
       const source = schema.get(field.from);
-      const lost = [field.select, ...field.where.map((condition) => condition.field_id)].find((fieldId) => !source?.byId.has(fieldId));
+      const lost = [field.select, field.order_by, ...field.where.map((condition) => condition.field_id)].filter(Boolean).find((fieldId) => !source?.byId.has(fieldId));
       const indexed = field.conjunction === "or" ? -1 : field.where.findIndex((condition) => condition.operator === "==" && condition.value?.type === "field_ref");
       lookups.set(key, lost === undefined ? { answers: new Map(), indexed, index: null, scanned: 0, days: daysIn(tableId, field) } : missing(field.from, lost));
     }
@@ -480,7 +533,8 @@ export function createEngine(database, data, { now = new Date(), timezone = "UTC
   }
 
   function sourceRows(field) {
-    return field.follow_board ? engine.boardRows(field.from) : engine.rows(field.from);
+    // "filters" follows the channel and the recipe only: which work item is the latest does not depend on the dates.
+    return field.follow_board ? engine.boardRows(field.from, field.follow_board !== "filters") : engine.rows(field.from);
   }
 
   function answer(plan, field, wanted) {
@@ -519,6 +573,7 @@ export function createEngine(database, data, { now = new Date(), timezone = "UTC
     add(kind, against);
     if (kind !== "text") add(kind, against, "text");
     const text = toText(against, timezone);
+    if (against instanceof SelectValue) add("text", against.code);
     if (isDayText(text)) add("day", text);
     else if (/^\d{4}-\d{2}-\d{2}T/.test(text)) add("date", text);
     return [...found];
@@ -534,6 +589,7 @@ export function createEngine(database, data, { now = new Date(), timezone = "UTC
       }
     }
     // A checkbox equals both spellings of its value, so they share a key.
+    if (value instanceof SelectValue && kind === "text") return `text\n${value.code}`;
     return `text\n${shownCheckbox(toText(value, timezone).trim())}`;
   }
 
@@ -546,6 +602,12 @@ export function createEngine(database, data, { now = new Date(), timezone = "UTC
       for (const item of Array.isArray(value) ? value : [value]) {
         if (isBlank(item)) continue;
         const key = indexKey(kind, item);
+        if (item instanceof SelectValue && kind === "text" && item.text !== item.code) {
+          const named = `text\n${item.text}`;
+          const extra = index.get(named);
+          if (extra) extra.push(row);
+          else index.set(named, [row]);
+        }
         const list = index.get(key);
         if (list) list.push(row);
         else index.set(key, [row]);
@@ -564,6 +626,7 @@ export function createEngine(database, data, { now = new Date(), timezone = "UTC
     if (!values.length) return null;
     if (field.aggregate === "unique") return single(distinct());
     if (field.aggregate === "raw_value") return single(values);
+    if (field.aggregate === "latest") return latestOf(field, rows);
     if ((field.aggregate === "max" || field.aggregate === "min") && values.every((value) => value instanceof Date)) {
       return values.reduce((best, value) => ((field.aggregate === "max" ? value > best : value < best) ? value : best));
     }
@@ -573,6 +636,32 @@ export function createEngine(database, data, { now = new Date(), timezone = "UTC
     if (field.aggregate === "min") return numbers.reduce((best, value) => Math.min(best, value));
     const sum = numbers.reduce((total, value) => total + value, 0);
     return field.aggregate === "average" ? sum / numbers.length : sum;
+  }
+
+  /** The selected value on the matched row whose order field is greatest. Blank order values lose to any real one. A blank selected value on that row stays blank. */
+  function latestOf(field, rows) {
+    let best = null;
+    let bestOrder = null;
+    let found = false;
+    for (const row of rows) {
+      const ranked = field.order_by ? engine.value(field.from, row, field.order_by) : null;
+      if (ranked instanceof CellError) return ranked;
+      if (!found || later(ranked, bestOrder)) {
+        const value = engine.value(field.from, row, field.select);
+        if (value instanceof CellError) return value;
+        best = value;
+        bestOrder = ranked;
+        found = true;
+      }
+    }
+    return found ? best : null;
+  }
+
+  function later(next, previous) {
+    if (isBlank(next)) return false;
+    if (isBlank(previous)) return true;
+    const compared = order(next, previous, timezone);
+    return compared != null && compared > 0;
   }
 
   return engine;
@@ -619,4 +708,11 @@ export function matches(raw, operator, compared, timezone) {
   }
   if (one == null) return false;
   return operator === ">" ? one > 0 : operator === ">=" ? one >= 0 : operator === "<" ? one < 0 : one <= 0;
+}
+
+/** Whether a cell shows the id of a record nobody named. It has to be said, because an id does not read as a name. */
+export function isUnnamed(engine, table, row, id, cell) {
+  if (!cell?.text || table.byId.get(id)?.type === "id") return false;
+  const value = engine.value(table.id, row, id);
+  return value instanceof LinkValue ? value.text === value.id : id === table.primary.id && value === row.id;
 }

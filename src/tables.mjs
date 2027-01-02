@@ -1,11 +1,11 @@
 import { randomBytes } from "node:crypto";
-import { existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
+import { copyFileSync, existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
-import { AGGREGATES, dependencies, LOOKUP_OPERATORS, namesToIds, SYSTEM_IDS, SYSTEM_NAMES } from "./compute.mjs";
+import { AGGREGATES, CHOICES_REV, dependencies, LOOKUP_OPERATORS, migrateChoiceConstants, namesToIds, SYSTEM_IDS, SYSTEM_NAMES } from "./compute.mjs";
 import { CellError, LinkValue, mentionsText, parseFormula } from "./formula.mjs";
 import { markPriceHelpers, priceTables, readPrices } from "./prices.mjs";
-import { mergePreset, presetTables } from "./preset-tables.mjs";
-import { addRunFields } from "./run-fields.mjs";
+import { mergePreset, presetTables, syncCurrency } from "./preset-tables.mjs";
+import { addRunFields, scopeStateFields } from "./run-fields.mjs";
 import { BoardError } from "./shared.mjs";
 
 export const STORED_TYPES = ["text", "number", "select", "date", "checkbox", "link"];
@@ -16,8 +16,8 @@ const MAX_FIELDS = 40;
 const MAX_ROWS = 2000;
 const MAX_TEXT = 2000;
 const NUMBER_LIMIT = 1e15;
-/** 1 added the run fields and marked the price lookups as helpers. */
-const DATA_REV = 1;
+/** 1 added the run fields and marked the price lookups as helpers. 2 added the latest item and run on conversations. 3 made the latest item follow the board's recipe. */
+const DATA_REV = 3;
 
 function newId(prefix) {
   return `${prefix}_${randomBytes(6).toString("hex")}`;
@@ -44,6 +44,7 @@ function cleanLookup(input, table, schema) {
   if (!from) throw new BoardError("请选择从哪张表查找");
   if (!from.byId.has(input.select)) throw new BoardError("请选择要取哪个字段");
   if (!AGGREGATES.includes(input.aggregate)) throw new BoardError("请选择汇总方式");
+  if (input.aggregate === "latest" && !from.byId.has(input.order_by)) throw new BoardError("请选择按哪个字段取最新的一条");
   if (!Array.isArray(input.where) || input.where.length < 1 || input.where.length > 10) throw new BoardError("查找引用要有 1 到 10 个条件");
   const where = input.where.map((condition) => {
     if (!from.byId.has(condition?.field_id)) throw new BoardError("有一个条件还没有选字段");
@@ -60,7 +61,7 @@ function cleanLookup(input, table, schema) {
   });
   // Only records from Regenic have a time, a channel or a recipe the board can filter by.
   const follows = input.follow_board === true && Boolean(from.time || from.scope.length);
-  return { from: input.from, select: input.select, conjunction: input.conjunction === "or" ? "or" : "and", where, aggregate: input.aggregate, ...(follows ? { follow_board: true } : {}) };
+  return { from: input.from, select: input.select, conjunction: input.conjunction === "or" ? "or" : "and", where, aggregate: input.aggregate, ...(input.aggregate === "latest" ? { order_by: input.order_by } : {}), ...(follows ? { follow_board: true } : input.follow_board === "filters" && from.scope.length ? { follow_board: "filters" } : {}) };
 }
 
 /** Checks one field against the tables as they are now and returns what to store. */
@@ -265,10 +266,20 @@ export function openTables(path, { initial = () => null } = {}) {
     data = initial() ?? { tables: [], system: {} };
   }
   if (data.rev !== DATA_REV) {
+    if (existsSync(path)) copyFileSync(path, `${path}.before-rev-${DATA_REV}`);
     commit((next) => {
-      addRunFields(next);
-      markPriceHelpers(next);
+      // Fields people deleted after revision 2 stay deleted.
+      if ((next.rev ?? 0) < 2) {
+        addRunFields(next);
+        markPriceHelpers(next);
+      }
+      scopeStateFields(next);
       next.rev = DATA_REV;
+    });
+  }
+  if ((data.choices_rev ?? 0) < CHOICES_REV) {
+    commit((next) => {
+      migrateChoiceConstants(next);
     });
   }
   const tableIn = (next, tableId) => next.tables.find((item) => item.id === tableId);
@@ -417,6 +428,7 @@ export function openTables(path, { initial = () => null } = {}) {
       return commit((next) => {
         const row = tableIn(next, tableId).rows.find((item) => item.id === rowId);
         writeCells(table, row, cells);
+        if (tableId === "t_recipe_prices") syncCurrency(next);
         return row;
       });
     },
@@ -429,7 +441,7 @@ export function openTables(path, { initial = () => null } = {}) {
     },
     /** Adds the starter price table and amount fields once. Later deletions stay deleted. */
     ensurePreset() {
-      if ((data.preset_rev ?? 0) >= 1) return false;
+      if ((data.preset_rev ?? 0) >= 2) return false;
       commit((next) => {
         mergePreset(next);
       });
@@ -460,7 +472,7 @@ function read(path) {
   try {
     const parsed = JSON.parse(readFileSync(path, "utf8"));
     if (!Array.isArray(parsed.tables)) throw new Error("tables");
-    return { ...(Number.isInteger(parsed.rev) ? { rev: parsed.rev } : {}), ...(Number.isInteger(parsed.preset_rev) ? { preset_rev: parsed.preset_rev } : {}), tables: parsed.tables, system: parsed.system && typeof parsed.system === "object" ? parsed.system : {}, removed: parsed.removed && typeof parsed.removed === "object" ? parsed.removed : {} };
+    return { ...(Number.isInteger(parsed.rev) ? { rev: parsed.rev } : {}), ...(Number.isInteger(parsed.preset_rev) ? { preset_rev: parsed.preset_rev } : {}), ...(Number.isInteger(parsed.choices_rev) ? { choices_rev: parsed.choices_rev } : {}), tables: parsed.tables, system: parsed.system && typeof parsed.system === "object" ? parsed.system : {}, removed: parsed.removed && typeof parsed.removed === "object" ? parsed.removed : {} };
   } catch {
     try {
       renameSync(path, `${path}.damaged-${Date.now()}`);

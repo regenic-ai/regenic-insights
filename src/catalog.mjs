@@ -1,4 +1,8 @@
+import { words } from "./words.mjs";
+
 export const DATASETS = ["work_runs", "conversations", "messages"];
+/** The board the recipe summary opens. */
+export const SUMMARY_BOARD = "automation";
 
 export const MEASURES = {
   work_runs: ["run_count", "completed_count", "failure_rate", "failed_count", "uncached_input_tokens", "cache_read_tokens", "cache_write_tokens", "output_tokens"],
@@ -94,25 +98,53 @@ export const UNAVAILABLE = [
   { dataset: "deliveries", measure: "delivery_success_rate", reason: "投递状态还没有区分成功、跳过和失败" },
 ];
 
+/** What a stack of measures adds up to. */
+export const STACK_NAMES = { zh: { tokens: "token 用量" }, en: { tokens: "Token use" } };
+
 export const FAILED_NOTE = "失败次数除以运行次数不等于失败率，失败率的分母不含还在运行的。";
 
-export function catalog() {
+/** One definition per measure: name, unit, whether it adds, stacks, and which way is worse. */
+export const MEASURE_INFO = {
+  run_count: { name: "运行次数", unit: "count", additive: true, stack: "", tone: "" },
+  completed_count: { name: "成功次数", unit: "count", additive: true, stack: "", tone: "" },
+  failed_count: { name: "已失败次数", unit: "count", additive: true, stack: "", tone: "bad" },
+  failure_rate: { name: "失败率", unit: "ratio", additive: false, stack: "", tone: "bad" },
+  uncached_input_tokens: { name: "未缓存输入", unit: "count", additive: false, stack: "tokens", tone: "" },
+  cache_read_tokens: { name: "缓存读", unit: "count", additive: false, stack: "tokens", tone: "" },
+  cache_write_tokens: { name: "缓存写", unit: "count", additive: false, stack: "tokens", tone: "" },
+  output_tokens: { name: "输出 token", unit: "count", additive: false, stack: "tokens", tone: "" },
+  first_response_median: { name: "首次响应中位数", unit: "duration", additive: false, stack: "", tone: "" },
+  first_response_p90: { name: "首次响应 P90", unit: "duration", additive: false, stack: "", tone: "" },
+  unanswered_count: { name: "没有回复的会话", unit: "count", additive: true, stack: "", tone: "" },
+  unreplied_count: { name: "当前未回复", unit: "count", additive: true, stack: "", tone: "" },
+  inbound_count: { name: "入站消息", unit: "count", additive: true, stack: "", tone: "" },
+};
+
+export const DATASET_LABEL = { work_runs: "自动化运行", conversations: "会话", messages: "消息" };
+export const DIMENSION_LABEL = {
+  recipe_id: "链路", executor_type: "执行器", trigger_kind: "触发方式", status: "状态", channel: "渠道", source: "渠道", direction: "方向",
+};
+
+export function catalog(locale = "zh") {
+  const copy = words(locale);
   const measures = [];
   for (const dataset of DATASETS) {
     for (const measure of MEASURES[dataset]) {
-      measures.push({ dataset, measure, additive: ADDITIVE.has(measure), available: true });
+      measures.push({ dataset, measure, ...MEASURE_INFO[measure], name: copy[measure] ?? MEASURE_INFO[measure].name, available: true });
     }
   }
   for (const item of UNAVAILABLE) {
-    measures.push({ ...item, additive: false, available: false });
+    measures.push({ ...item, name: item.measure, unit: "", additive: false, stack: "", tone: "", available: false });
   }
   return {
     datasets: DATASETS.map((dataset) => ({
       id: dataset,
-      dimensions: DIMENSIONS[dataset],
+      name: copy[dataset] ?? DATASET_LABEL[dataset],
+      dimensions: DIMENSIONS[dataset].map((id) => ({ id, name: copy[id] ?? DIMENSION_LABEL[id] ?? id })),
       measures: MEASURES[dataset],
     })),
     measures,
+    scales: SCALES,
     presentations: ["number", "bar", "line", "pie", "table", "list"],
     grains: ["day", "week", "month"],
   };

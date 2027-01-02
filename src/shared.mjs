@@ -1,7 +1,10 @@
 export class BoardError extends Error {
-  constructor(message, status = 400) {
+  /** `code` is for programs, `message` for people. `details` is sent along with the answer. */
+  constructor(message, status = 400, code = "", details = undefined) {
     super(message);
     this.status = status;
+    this.code = code;
+    this.details = details;
   }
 }
 
@@ -37,7 +40,7 @@ export function enumerateBuckets(range, grain) {
     const start = utcFromZoned(cursor.year, cursor.month, cursor.day, range.timezone);
     if (start >= range.to) break;
     if (buckets.length >= MAX_BUCKETS) {
-      throw new BoardError(`时间范围太长，按这个粒度会超过 ${MAX_BUCKETS} 个分组，请缩短范围或换更粗的粒度`);
+      throw new BoardError(`时间范围太长，按这个粒度会超过 ${MAX_BUCKETS} 个分组，请缩短范围或换更粗的粒度`, 400, "too_many_buckets");
     }
     const next = addGrain(cursor, grain);
     const end = utcFromZoned(next.year, next.month, next.day, range.timezone);
@@ -122,6 +125,25 @@ export function addDays(year, month, day, delta) {
   return { year: date.getUTCFullYear(), month: date.getUTCMonth() + 1, day: date.getUTCDate() };
 }
 
+/** Calendar days a relative window covers, as `[first, day after the last]`. Weeks start on Monday; "this" windows cover the whole week or month. */
+export function relativeDays(within, timezone, now) {
+  const parts = zonedParts(now, timezone);
+  const today = { year: Number(parts.year), month: Number(parts.month), day: Number(parts.day) };
+  const shift = (delta) => addDays(today.year, today.month, today.day, delta);
+  const monthStart = { year: today.year, month: today.month, day: 1 };
+  if (within === "today") return [today, shift(1)];
+  if (within === "yesterday") return [shift(-1), today];
+  if (within === "this_week") {
+    const start = bucketStart(parts, "week");
+    return [start, addDays(start.year, start.month, start.day, 7)];
+  }
+  if (within === "last_7_days") return [shift(-6), shift(1)];
+  if (within === "last_30_days") return [shift(-29), shift(1)];
+  if (within === "this_month") return [monthStart, addGrain(monthStart, "month")];
+  const lastMonthEnd = addDays(today.year, today.month, 1, -1);
+  return [{ year: lastMonthEnd.year, month: lastMonthEnd.month, day: 1 }, monthStart];
+}
+
 export function isoDate(cursor) {
   return `${cursor.year}-${pad(cursor.month)}-${pad(cursor.day)}`;
 }
@@ -134,4 +156,26 @@ function pad(value) {
 export function pageStart(offset, total, size) {
   const page = (at) => Math.max(0, Math.floor(at / size) * size);
   return Math.min(page(total - 1), page(Number(offset) || 0));
+}
+
+/** The same clock time some days or years earlier, on the calendar of the time zone. 29 February becomes the 28th. */
+function shift(instant, { days = 0, years = 0 }, timezone) {
+  const parts = zonedParts(new Date(instant), timezone);
+  const [year, month, day] = [Number(parts.year) - years, Number(parts.month), Number(parts.day)];
+  const last = new Date(Date.UTC(year, month, 0)).getUTCDate();
+  const moved = addDays(year, month, Math.min(day, last), -days);
+  const sinceMidnight = Date.parse(instant) - Date.parse(utcFromZoned(Number(parts.year), month, day, timezone));
+  return new Date(Date.parse(utcFromZoned(moved.year, moved.month, moved.day, timezone)) + sinceMidnight).toISOString();
+}
+
+/**
+ * What a period is compared with: the one right before it, or the same dates a year ago.
+ * A period still going on is compared up to the same moment, because half a day against a whole one always looks like a drop.
+ */
+export function comparedRange(range, kind, now = new Date()) {
+  const running = now.getTime() > Date.parse(range.from) && now.getTime() < Date.parse(range.to);
+  const end = running ? now.toISOString() : range.to;
+  const days = Math.max(1, Math.round((Date.parse(range.to) - Date.parse(range.from)) / 86_400_000));
+  const by = kind === "year" ? { years: 1 } : { days };
+  return { from: shift(range.from, by, range.timezone), to: shift(end, by, range.timezone), timezone: range.timezone, partial: running };
 }

@@ -3,8 +3,9 @@ import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
-import { builtinBoards, openBoards } from "../src/boards.mjs";
-import { attributeFields, attributeValues, BoardError, nearestRank, queryBoard, queryDetail, queryList, recipeOptions, recipeSummary, resolveRange, validateBoard } from "../src/query.mjs";
+import { boardTemplates, builtinBoards, openBoards } from "../src/boards.mjs";
+import { LIST_RUN_FIELDS } from "../src/catalog.mjs";
+import { attributeFields, attributeValues, BoardError, migrateListBaseColumns, migrateListFrozenColumns, nearestRank, queryBoard, queryDetail, queryList, recipeOptions, recipeSummary, resolveRange, validateBoard } from "../src/query.mjs";
 import { pageHtml } from "../src/page.mjs";
 import { addRunFields } from "../src/run-fields.mjs";
 import { openStore } from "../src/store.mjs";
@@ -29,7 +30,7 @@ test("failure rate excludes running runs and daily bars stay dense", () => {
         ...draft.components,
         { id: "daily_failed", title: "每日已失败", dataset: "work_runs", measure: "failed_count", presentation: "bar", grain: "day" },
       ],
-      layout: [...draft.layout, { component_id: "daily_failed", x: 0, y: 11, w: 6, h: 4 }],
+      layout: [...draft.layout, { component_id: "daily_failed", x: 0, y: 19, w: 6, h: 4 }],
     };
     const result = queryBoard(store.database, board, now);
     const rate = component(result, "rate");
@@ -101,7 +102,7 @@ test("rejects a pie of failure rate, keeps boards outside the analytics file, an
       ],
       layout: [
         ...builtinBoards().automation.layout,
-        { component_id: "pie", x: 0, y: 11, w: 4, h: 4 },
+        { component_id: "pie", x: 0, y: 19, w: 4, h: 4 },
       ],
     }), (error) => error instanceof BoardError);
     for (let index = 0; index < 9; index += 1) {
@@ -127,7 +128,7 @@ test("rejects a pie of failure rate, keeps boards outside the analytics file, an
     const detail = queryDetail(store.database, board, { component_id: "by", key: "other" }, now);
     assert.equal(detail.total, 2);
     store.reset();
-    assert.equal(saved.get("automation").title, "自动化效果");
+    assert.equal(saved.list().length, 0);
   } finally {
     rmSync(root, { recursive: true, force: true });
   }
@@ -191,27 +192,29 @@ test("saved list columns pick up the new run counts once", () => {
       },
     }));
     const first = openBoards(path).get("orders").components[0];
-    assert.deepEqual(first.base_columns, ["last_activity", "result"]);
-    assert.deepEqual(first.table_fields, ["run_count", "completed_count", "failed_count"]);
-    assert.equal(first.base_columns_rev, 3);
+    assert.equal(first.table, "conversations");
+    assert.deepEqual(first.columns, ["run_count", "completed_count", "failed_count", "last_activity_at", "latest_run_result"]);
     const stored = JSON.parse(readFileSync(path, "utf8")).boards.orders.components[0];
-    assert.deepEqual(stored.base_columns, first.base_columns);
-    stored.table_fields = [];
-    writeFileSync(path, JSON.stringify({ boards: { orders: { ...openBoards(path).get("orders"), components: [stored] } } }));
+    assert.deepEqual(stored.columns, first.columns);
+    stored.columns = stored.columns.filter((id) => id === "last_activity_at" || id === "latest_run_result");
+    writeFileSync(path, JSON.stringify({ rev: 2, boards: { orders: { ...openBoards(path).get("orders"), components: [stored] } } }));
     const again = openBoards(path).get("orders").components[0];
-    assert.deepEqual(again.base_columns, ["last_activity", "result"]);
-    assert.deepEqual(again.table_fields, []);
+    assert.deepEqual(again.columns, ["last_activity_at", "latest_run_result"]);
   } finally {
     rmSync(root, { recursive: true, force: true });
   }
 });
 
 test("lists saved with fixed run columns show the same things as fields", () => {
-  const list = (component) => validateBoard({
-    id: "b", title: "板", filter: { range: { kind: "relative", preset: "last_7_days" }, timezone: "UTC" },
-    components: [{ id: "list", dataset: "conversations", measure: "orchestration", presentation: "list", ...component }],
-    layout: [{ component_id: "list", x: 0, y: 0, w: 12, h: 8 }],
-  }).components[0];
+  const list = (component) => {
+    const next = { id: "list", dataset: "conversations", measure: "orchestration", presentation: "list", ...component };
+    migrateListBaseColumns(next);
+    return validateBoard({
+      id: "b", title: "板", filter: { range: { kind: "relative", preset: "last_7_days" }, timezone: "UTC" },
+      components: [next],
+      layout: [{ component_id: "list", x: 0, y: 0, w: 12, h: 8 }],
+    }).components[0];
+  };
   const all = list({ sort: "failed_count", column_widths: { run_count: 99, title: 300 }, table_fields: ["f_mine"] });
   assert.equal(all.sort, "field:failed_count");
   assert.equal(all.sort_dir, undefined);
@@ -239,10 +242,16 @@ test("saved frozen columns stay on the same list columns after the order change"
     }],
     layout: [{ component_id: "list", x: 0, y: 0, w: 12, h: 8 }],
   });
-  assert.equal(validateBoard(board({ frozen_columns: 3 })).components[0].frozen_columns, 3);
-  assert.equal(validateBoard(board({ frozen_columns: 4 })).components[0].frozen_columns, 3);
-  assert.equal(validateBoard(board({ frozen_columns: 5 })).components[0].frozen_columns, 3);
-  assert.equal(validateBoard(board({ source: "crm-delivery", frozen_columns: 3 })).components[0].frozen_columns, 2);
+  const frozen = (component, filter) => {
+    const next = board(component, filter);
+    migrateListBaseColumns(next.components[0]);
+    migrateListFrozenColumns(next.components[0], next.filter);
+    return validateBoard(next).components[0].frozen_columns;
+  };
+  assert.equal(frozen({ frozen_columns: 3 }), 3);
+  assert.equal(frozen({ frozen_columns: 4 }), 3);
+  assert.equal(frozen({ frozen_columns: 5 }), 3);
+  assert.equal(frozen({ source: "crm-delivery", frozen_columns: 3 }), 2);
   assert.equal(validateBoard(board({ frozen_columns: 4, frozen_columns_rev: 2 })).components[0].frozen_columns, 4);
   const { root } = tempStore();
   try {
@@ -274,8 +283,14 @@ test("frozen column migration ignores attribute columns the list is not showing"
     }],
     layout: [{ component_id: "list", x: 0, y: 0, w: 12, h: 8 }],
   });
-  assert.equal(validateBoard(board({ columns: ["stage"], frozen_columns: 4 })).components[0].frozen_columns, 3);
-  assert.equal(validateBoard(board({ source: "shop", columns: ["stage"], frozen_columns: 3 }, { channel: "other" })).components[0].frozen_columns, 2);
+  const frozen = (component, filter, database) => {
+    const next = board(component, filter);
+    migrateListBaseColumns(next.components[0]);
+    migrateListFrozenColumns(next.components[0], next.filter, database);
+    return validateBoard(next, database).components[0].frozen_columns;
+  };
+  assert.equal(frozen({ columns: ["stage"], frozen_columns: 4 }), 3);
+  assert.equal(frozen({ source: "shop", columns: ["stage"], frozen_columns: 3 }, { channel: "other" }), 2);
   const { store, root } = tempStore();
   try {
     store.apply({
@@ -286,8 +301,8 @@ test("frozen column migration ignores attribute columns the list is not showing"
       at: "2026-12-01T00:00:00.000Z",
       record: { display_name: "店铺会话", source: "shop", last_activity_at: "2026-12-01T00:00:00.000Z", attributes: { stage: "OPEN" } },
     });
-    assert.equal(validateBoard(board({ source: "shop", columns: ["stage"], frozen_columns: 4 }), store.database).components[0].frozen_columns, 3);
-    assert.equal(validateBoard(board({ source: "shop", columns: ["gone"], frozen_columns: 4 }), store.database).components[0].frozen_columns, 2);
+    assert.equal(frozen({ source: "shop", columns: ["stage"], frozen_columns: 4 }, {}, store.database), 3);
+    assert.equal(frozen({ source: "shop", columns: ["gone"], frozen_columns: 4 }, {}, store.database), 2);
     const path = join(root, "boards.json");
     writeFileSync(path, JSON.stringify({
       boards: { orders: board({ columns: ["stage"], frozen_columns: 4, frozen_columns_rev: 1 }) },
@@ -402,7 +417,9 @@ test("list token sorts follow the period totals shown in the cells", () => {
         dataset: "conversations",
         measure: "orchestration",
         presentation: "list",
-        sort: "output_tokens",
+        sort: "field:output_tokens",
+        table_fields: [...LIST_RUN_FIELDS],
+        base_columns_rev: 3,
         ...(sortDir ? { sort_dir: sortDir } : {}),
       }],
       layout: [{ component_id: "list", x: 0, y: 0, w: 12, h: 8 }],
@@ -444,7 +461,8 @@ test("ranges that need too many buckets are rejected, not truncated", () => {
       components: [{ id: "daily", title: "每日", dataset: "work_runs", measure: "run_count", presentation: "bar", grain: "day" }],
       layout: [{ component_id: "daily", x: 0, y: 0, w: 6, h: 4 }],
     };
-    assert.throws(() => queryBoard(store.database, board, now), BoardError);
+    // The rest of the board still opens, and the chart says what to change.
+    assert.match(component(queryBoard(store.database, board, now), "daily").error, /超过 400 个分组/);
     const monthly = { ...board, components: [{ ...board.components[0], grain: "month" }] };
     assert.equal(component(queryBoard(store.database, monthly, now), "daily").buckets.length, 24);
   } finally {
@@ -712,7 +730,7 @@ test("order attributes and reported run usage stay empty until present", () => {
       builtin: false,
       filter: { range: { kind: "relative", preset: "last_7_days" }, timezone: "UTC" },
       components: [
-        { id: "list", dataset: "conversations", measure: "orchestration", presentation: "list", source: "crm-delivery" },
+        { id: "list", dataset: "conversations", measure: "orchestration", presentation: "list", source: "crm-delivery", table_fields: [...LIST_RUN_FIELDS], base_columns_rev: 3 },
         { id: "uncached", dataset: "work_runs", measure: "uncached_input_tokens", presentation: "number" },
         { id: "read", dataset: "work_runs", measure: "cache_read_tokens", presentation: "number" },
         { id: "out", dataset: "work_runs", measure: "output_tokens", presentation: "number" },
@@ -751,25 +769,27 @@ test("order attributes and reported run usage stay empty until present", () => {
       components: [{ ...board.components[0], columns: ["Delivery"] }, ...board.components.slice(1)],
     }), BoardError);
     assert.deepEqual(attributeFields(store.database, "feishu"), []);
+    const older = { ...board.components[0], base_columns: ["last_activity", "output_tokens"], base_columns_rev: 1, table_fields: undefined };
+    migrateListBaseColumns(older);
     const trimmed = validateBoard({
       ...board,
-      components: [{ ...board.components[0], base_columns: ["last_activity", "output_tokens"] }, ...board.components.slice(1)],
+      components: [older, ...board.components.slice(1)],
     });
     assert.deepEqual(trimmed.components[0].base_columns, ["last_activity"]);
     assert.deepEqual(trimmed.components[0].table_fields, ["run_count", "completed_count", "failed_count", "output_tokens"]);
     assert.equal(trimmed.components[0].base_columns_rev, 3);
     assert.deepEqual(validateBoard(trimmed), trimmed);
+    const empty = { ...board.components[0], base_columns: [], base_columns_rev: 1, table_fields: undefined };
+    migrateListBaseColumns(empty);
     assert.deepEqual(validateBoard({
       ...board,
-      components: [{ ...board.components[0], base_columns: [] }, ...board.components.slice(1)],
+      components: [empty, ...board.components.slice(1)],
     }).components[0].table_fields, ["run_count", "completed_count", "failed_count"]);
+    const rev2 = { ...board.components[0], base_columns: ["output_tokens", "last_activity"], base_columns_rev: 2, table_fields: undefined };
+    migrateListBaseColumns(rev2);
     assert.deepEqual(validateBoard({
       ...board,
-      components: [{
-        ...board.components[0],
-        base_columns: ["output_tokens", "last_activity"],
-        base_columns_rev: 2,
-      }, ...board.components.slice(1)],
+      components: [rev2, ...board.components.slice(1)],
     }).components[0].table_fields, ["output_tokens"]);
     assert.throws(() => validateBoard({
       ...board,
@@ -863,7 +883,7 @@ test("success count and list totals follow the selected time and recipe", () => 
       components: [
         { id: "ok", title: "成功次数", dataset: "work_runs", measure: "completed_count", presentation: "number" },
         { id: "bad", title: "已失败次数", dataset: "work_runs", measure: "failed_count", presentation: "number" },
-        { id: "list", dataset: "conversations", measure: "orchestration", presentation: "list", source: "crm-delivery" },
+        { id: "list", dataset: "conversations", measure: "orchestration", presentation: "list", source: "crm-delivery", table_fields: [...LIST_RUN_FIELDS], base_columns_rev: 3 },
       ],
       layout: [
         { component_id: "ok", x: 0, y: 0, w: 4, h: 2 },
@@ -1162,29 +1182,73 @@ test("a summary table mixes counts and tokens", () => {
   }
 });
 
-test("rule execution is the third built-in board, including for boards saved before it existed", () => {
+test("opening does not install default boards, and an untouched default is removed", () => {
   const { store, root } = tempStore();
   try {
     const path = join(root, "boards.json");
+    assert.deepEqual(openBoards(path, store.database).list(), []);
     const { automation, conversations } = builtinBoards();
     const own = { ...automation, id: "board_own", title: "我的", builtin: false };
-    writeFileSync(path, JSON.stringify({ boards: { board_own: own, automation: { ...automation, title: "改过名" }, conversations } }));
+    const rules = { ...boardTemplates().rules, id: "rules", builtin: false, title: "规则执行观测" };
+    writeFileSync(path, JSON.stringify({ boards: { board_own: own, automation: { ...automation, title: "改过名", revision: 2 }, conversations, rules } }));
     const boards = openBoards(path, store.database);
     assert.deepEqual(boards.list().map((board) => [board.id, board.title, board.builtin]), [
-      ["automation", "改过名", true],
-      ["conversations", "会话响应", true],
-      ["rules", "规则执行观测", true],
       ["board_own", "我的", false],
+      ["automation", "改过名", false],
+      ["rules", "规则执行观测", false],
     ]);
-    assert.throws(() => boards.remove("rules"), BoardError);
-    const rules = boards.get("rules");
-    boards.save({ ...rules, title: "改名" });
-    assert.equal(openBoards(path, store.database).list()[2].title, "改名");
-    assert.equal(boards.reset("rules").title, "规则执行观测");
+    assert.equal(boards.get("conversations"), null);
+    assert.equal(boards.get("automation").components.some((item) => item.id === "orchestration"), true);
+    boards.remove("automation");
+    boards.remove("rules");
+    assert.equal(boards.get("automation"), null);
+    assert.equal(boards.get("rules"), null);
+    assert.equal(boardTemplates().rules.title, "规则执行观测");
     for (const board of Object.values(builtinBoards())) {
       assert.deepEqual(validateBoard(board, store.database).components, board.components);
     }
-    assert.equal(queryBoard(store.database, rules, now).components.length, 7);
+    assert.equal(queryBoard(store.database, builtinBoards().automation, now).components.length, 10);
+    const many = {
+      id: "many",
+      title: "多",
+      builtin: false,
+      filter: { range: { kind: "relative", preset: "last_7_days" }, timezone: "UTC" },
+      components: Array.from({ length: 13 }, (_, index) => ({ id: `n${index}`, title: `数${index}`, dataset: "work_runs", measure: "run_count", presentation: "number" })),
+      layout: Array.from({ length: 13 }, (_, index) => ({ component_id: `n${index}`, x: (index % 4) * 3, y: Math.floor(index / 4) * 2, w: 3, h: 2 })),
+    };
+    assert.equal(validateBoard(many, store.database).components.length, 13);
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test("a record list can page runs and work items", () => {
+  const { store, root } = tempStore();
+  try {
+    store.apply(run("r1", "completed", "2026-12-01T00:00:00.000Z", "1"));
+    store.apply({
+      seq: "2",
+      kind: "work_item",
+      op: "upsert",
+      record_id: "item-1",
+      at: "2026-12-01T00:00:00.000Z",
+      record: { thread_id: "crm:1", recipe_id: "recipe-1", status: "done", created_at: "2026-12-01T00:00:00.000Z", updated_at: "2026-12-01T00:00:00.000Z" },
+    });
+    const board = (table, columns) => ({
+      id: "records",
+      title: "记录",
+      builtin: false,
+      filter: { range: { kind: "relative", preset: "last_7_days" }, timezone: "UTC" },
+      components: [{ id: "list", title: "列表", presentation: "list", table, columns, time_field: "" }],
+      layout: [{ component_id: "list", x: 0, y: 0, w: 12, h: 6 }],
+    });
+    const runs = component(queryBoard(store.database, board("work_runs", ["status", "recipe_id"]), now), "list");
+    assert.equal(runs.total, 1);
+    assert.equal(runs.rows[0].record_id, "r1");
+    assert.equal(runs.rows[0].cells.status.text, "成功");
+    const items = component(queryBoard(store.database, board("work_items", ["status"]), now), "list");
+    assert.equal(items.rows[0].key, "item-1");
+    assert.equal(items.rows[0].cells.status.text, "已完成");
   } finally {
     rmSync(root, { recursive: true, force: true });
   }
