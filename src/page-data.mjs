@@ -25,10 +25,11 @@ export const dataCss = String.raw`
   .tnav details { margin-top: 12px; }
   .tnav summary { height: 26px; padding: 0 8px; color: var(--muted); font-size: 12px; font-weight: 600; line-height: 26px; cursor: pointer; }
   .tmain { flex: 1; min-width: 0; display: flex; flex-direction: column; padding: 16px 24px 12px; }
-  .thead1 { display: flex; align-items: center; gap: 8px; }
+  .thead1 { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
   .thead1 h2 { margin: 0; font-size: 17px; font-weight: 600; }
   .thead1 .eyebrow { color: var(--muted); font-size: 11px; font-weight: 600; }
   .thead1 p { flex: 1; min-width: 0; margin: 0 0 0 4px; color: var(--muted); font-size: 12px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .tintro { flex-basis: 100%; margin: 4px 0 0; color: var(--muted); font-size: 12px; line-height: 1.5; }
   .vtabs { display: flex; align-items: center; gap: 4px; margin-top: 12px; overflow-x: auto; scrollbar-width: none; }
   .vtabs button { display: inline-flex; align-items: center; gap: 6px; flex: none; height: 30px; padding: 0 11px; border-radius: 8px; color: var(--ink-2); white-space: nowrap; }
   .vtabs button:hover { background: var(--hover); color: var(--ink); }
@@ -37,6 +38,8 @@ export const dataCss = String.raw`
   .vtabs svg { width: 12px; height: 12px; color: var(--muted); }
   .vtabs .sep { flex: none; width: 1px; height: 16px; margin: 0 4px; background: var(--line-2); }
   .tbar { display: flex; flex-wrap: wrap; align-items: center; gap: 4px; margin-top: 10px; }
+  .tbar .label { align-self: center; margin: 0 4px 0 2px; color: var(--muted); font-size: 11px; font-weight: 600; }
+  .tbar .label.analysis { margin-left: 10px; }
   .tbar .tool { display: inline-flex; align-items: center; gap: 6px; height: 30px; max-width: 300px; padding: 0 10px; border-radius: 8px; color: var(--ink-2); white-space: nowrap; }
   .tbar .tool span { overflow: hidden; text-overflow: ellipsis; }
   .tbar .tool svg { width: 14px; height: 14px; }
@@ -302,9 +305,10 @@ function paintNav() {
 }
 function paintData() {
   const table = tableOf(openTable);
-  $("#t-head").innerHTML = '<span class="eyebrow">数据表</span><h2>' + esc(tableLabel(table)) + '</h2><p title="' + esc(datasetDetail.description) + '">' + esc(datasetDetail.description) + "</p>" +
+  $("#t-head").innerHTML = '<span class="eyebrow">' + esc(TEXT.dataset) + '</span><h2>' + esc(tableLabel(table)) + '</h2><p title="' + esc(datasetDetail.description) + '">' + esc(datasetDetail.description) + "</p>" +
     (table.system ? "" : '<button class="btn plain icon" id="t-more" type="button" data-pop title="' + esc(TEXT.more) + '" aria-label="' + esc(TEXT.more) + '">' + ICON.more + "</button>") +
-    '<button class="btn primary" id="t-chart" type="button">' + ICON.bar + "<span>" + esc(say("chartFrom", { name: tableLabel(table) })) + "</span></button>";
+    '<button class="btn primary" id="t-chart" type="button">' + ICON.bar + "<span>" + esc(TEXT.chartFromTable) + "</span></button>" +
+    '<p class="tintro">' + esc(TEXT.dataPageHint) + '</p>';
   $("#t-chart").onclick = function () { chartFromData(""); };
   if (!table.system) $("#t-more").onclick = function () {
     const pop = dataPop($("#t-more"), "table", "");
@@ -384,10 +388,10 @@ function paintBar() {
   const group = dataField(view.group_by[0]);
   const sort = view.sorts[0] && dataField(view.sorts[0].field_id);
   const tool = function (key, icon, text, on, title) { return '<button type="button" class="tool' + (on ? " on" : "") + '" data-tool="' + key + '" data-pop' + (title ? ' title="' + esc(title) + '"' : "") + ">" + icon + "<span>" + esc(text) + "</span></button>"; };
-  $("#t-bar").innerHTML = tool("filter", ICON.filter, count ? say("filterCount", { n: count }) : TEXT.filterWord, count, count ? describeGroup(finished(view.filters)) : "") +
+  $("#t-bar").innerHTML = '<span class="label">' + esc(TEXT.organizeData) + '</span>' + tool("filter", ICON.filter, count ? say("filterCount", { n: count }) : TEXT.filterWord, count, count ? describeGroup(finished(view.filters)) : "") +
     tool("group", ICON.group, group ? say("groupedBy", { name: group.name }) : TEXT.groupWord, group) +
     tool("sort", ICON.sort, sort ? say("sortedBy", { name: sort.name }) : TEXT.sort, sort) +
-    tool("columns", ICON.columns, TEXT.shownColumns, false) + '<div class="grow"></div>' +
+    tool("columns", ICON.columns, TEXT.shownColumns, false) + '<span class="label analysis">' + esc(TEXT.analyzeData) + '</span><div class="grow"></div>' +
     (viewChanged() ? '<button type="button" class="btn" id="t-reset">' + esc(TEXT.resetView) + "</button>" + (tab.saved ? '<button type="button" class="btn plain" id="t-save-as" data-pop>' + esc(TEXT.saveAs) + '</button><button type="button" class="btn plain" id="t-save">' + esc(TEXT.saveView) + "</button>" : '<button type="button" class="btn plain" id="t-save-as" data-pop>' + esc(TEXT.saveAsView) + "</button>") : "") +
     '<input class="text" type="search" id="t-search" placeholder="' + esc(TEXT.searchRows) + '" aria-label="' + esc(TEXT.searchRows) + '" value="' + esc(dataSearch) + '">';
   $("#t-search").oninput = function () { dataSearch = $("#t-search").value; tableOffset = 0; clearTimeout(dataTimer); dataTimer = setTimeout(loadRows, 250); };
